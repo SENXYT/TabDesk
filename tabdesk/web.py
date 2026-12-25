@@ -59,6 +59,11 @@ def fetch_json(url: str) -> object:
         return None
 
 
+def fetch_text(url: str) -> str:
+    with open_url(url) as response:
+        return response.read(5_000_000).decode("utf-8", "replace")
+
+
 def peek_archive(url: str) -> list[str] | None:
     """Dateinamen in einem kleinen Archiv, ohne es zu entpacken."""
     try:

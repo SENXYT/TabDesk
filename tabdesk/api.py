@@ -344,6 +344,10 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     def runs_usage():
         return jsonify(runs=runner.meter.sample(), system=procs.system())
 
+    @app.post("/api/runs/<run_id>/fix")
+    def runs_fix(run_id):
+        return jsonify(programs.fix(run_id).summary())
+
     @app.post("/api/runs/<run_id>/<action>")
     def run_action(run_id: str, action: str):
         data = body()

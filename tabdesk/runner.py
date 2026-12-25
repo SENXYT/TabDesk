@@ -33,6 +33,8 @@ KEEP_LOGS = 20
 KEEP_RUNS = 30
 _ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _URL = re.compile(rb"(https?)://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})(/[^\s'\"<>)\]]*)?")
+# Viele Server nennen nur Rechner und Port: „listening on 127.0.0.1:8787“
+_LISTEN = re.compile(rb"\b(?:listen\w*|serving|running|started|available)\b[^\n]{0,60}?(?:(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[ =\"]):|\bport[ =:]+)(\d{4,5})(?![\d.:])", re.I)
 # Platzhalter im Befehl: Debian bekommt eine frische Umgebung, die Marke muss mit hinein.
 RUN_ENV = f"{procs.MARK}={{run}}"
 CHILD = str(Path(__file__).with_name("ptychild.py"))
@@ -44,6 +46,11 @@ def strip_ansi(data: bytes) -> bytes:
 
 class Stopped(Exception):
     pass
+
+
+class CommandFailed(Exception):
+    def __init__(self, code: int):
+        self.code = code
 
 
 class Step:
@@ -155,7 +162,7 @@ class Runner:
                     step.action(run)
                     run.code = 0
                 else:
-                    run.code = self._execute(run, step.action)
+                    run.code = self.execute(run, step.action)
                 if run.stopping:
                     raise Stopped
                 if run.code:
@@ -164,6 +171,8 @@ class Runner:
                 state = "done"
         except Stopped:
             state = "stopped"
+        except CommandFailed as exc:
+            run.code = exc.code
         except UserError as exc:
             self.write(run, f"\r\n\x1b[1;31m{exc.message}\x1b[0m\r\n{exc.hint}\r\n".encode())
         except OSError as exc:
@@ -186,7 +195,7 @@ class Runner:
         run.done.set()
         self._bump()
 
-    def _execute(self, run: Run, argv: list[str]) -> int:
+    def execute(self, run: Run, argv: list[str]) -> int:
         master, slave = pty.openpty()
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *run.size, 0, 0))
@@ -236,6 +245,11 @@ class Runner:
                     run.url = f"{match[1].decode()}://127.0.0.1:{match[2].decode()}{(match[3] or b'/').decode('ascii', 'ignore')}"
                     self.rev += 1
                     break
+            else:
+                match = _LISTEN.search(plain)
+                if match and match.end() < len(plain) and 1024 <= int(match[1]) <= 65535 and int(match[1]) != self.own_port and b"://" not in match[0]:
+                    run.url = f"http://127.0.0.1:{int(match[1])}/"
+                    self.rev += 1
         with self.changed:
             run.data += chunk
             if len(run.data) > BUFFER * 1.25:

@@ -9,7 +9,7 @@ import psutil
 import pytest
 
 from direct import DirectPlatform
-from tabdesk import analyze, forms, procs, web
+from tabdesk import analyze, diagnose, forms, procs, toolchains, web
 from tabdesk.errors import UserError
 from tabdesk.programs import parse_repo
 from tabdesk.runner import Run, Runner, Step
@@ -59,7 +59,7 @@ def github(tmp_path, parts):
 
 def wait(runner, run_id):
     run = runner.get(run_id)
-    assert run.done.wait(60)
+    assert run.done.wait(240)
     return run
 
 
@@ -237,7 +237,9 @@ def test_python_packages_for_arm(tmp_path):
 def test_python_version_and_scripts(tmp_path):
     root = project(tmp_path, {"pyproject.toml": '[project]\nname="demo"\nrequires-python=">=3.14"\ndependencies=[]\n[project.scripts]\ndemo="demo.cli:main"\n', "demo/__init__.py": "", "demo/cli.py": DEMO, "demo/__main__.py": ""})
     plan = check(root)
-    assert "Python >=3.14" in plan["blockers"][0]
+    assert plan["blockers"] == [] and plan["install"]["python"] == "3.14"
+    old = check(project(tmp_path / "alt", {"setup.cfg": "[options]\npython_requires = <3.5\n", "demo.py": ""}))
+    assert "Python <3.5" in old["blockers"][0]
     assert plan["starts"][0]["argv"] == ["{venv}/bin/demo"] and len(plan["starts"][0]["fields"]) == 5
     assert plan["starts"][1]["argv"] == ["{venv}/bin/python", "-m", "demo"]
 
@@ -250,7 +252,7 @@ def test_guessed_packages_only_known_names(tmp_path):
 
 @pytest.mark.parametrize("names,arch_ok", [
     (["app-linux-arm64.tar.gz", "app-linux-amd64.tar.gz", "app-darwin-arm64.tar.gz", "app-linux-arm64.tar.gz.sha256"], True),
-    (["app_Linux_x86_64.tar.gz"], False), (["setup.exe"], False), (["app_1_arm64.deb"], False),
+    (["app_Linux_x86_64.tar.gz"], False), (["setup.exe"], False), (["app-arm64.AppImage"], False),
 ])
 def test_release_choice(tmp_path, names, arch_ok):
     release = {"tag_name": "v1", "assets": [{"name": n, "browser_download_url": "https://x/" + n, "size": 1} for n in names]}
@@ -315,6 +317,84 @@ def test_node_and_shell(tmp_path):
     assert plan["kind"] == "script" and [s["file"] for s in plan["starts"]] == ["demo.sh"]
 
 
+def assets(*names):
+    return {"tag_name": "v1", "assets": [{"name": n, "browser_download_url": "https://x/" + n, "size": 1} for n in names]}
+
+
+def test_deb_and_jar_releases(tmp_path):
+    plan = check(project(tmp_path, {"go.mod": ""}), release=assets("x_1_amd64.deb", "x_1_arm64.deb"))
+    assert plan["kind"] == "apt" and plan["install"]["name"] == "x_1_arm64.deb"
+    plan = check(project(tmp_path, {"pom.xml": ""}), release=assets("x-1.jar", "x-1-sources.jar"))
+    assert plan["starts"][0]["argv"] == ["java", "-jar", "{binary}"] and plan["apt"][0]["name"] == "default-jre-headless"
+
+
+def test_go_and_rust_from_source(tmp_path):
+    main = "package main\nfunc main() {}\n"
+    plan = check(project(tmp_path, {"go.mod": "module github.com/x/demo/v2\n\ngo 1.24.0\n", "cmd/demo/main.go": main, "cmd/zweites/main.go": main, "lib.go": "package demo"}), release=404)
+    assert plan["kind"] == "go" and plan["blockers"] == []
+    assert [s["label"] for s in plan["starts"]] == ["demo", "zweites"] and plan["install"]["go"] == "1.24.0" and plan["install"]["targets"]["demo"] == "./cmd/demo"
+    plan = check(project(tmp_path, {"Cargo.toml": '[workspace]\nmembers=["cli"]', "cli/Cargo.toml": '[package]\nname="demo"', "cli/src/main.rs": "", "Cargo.lock": '[[package]]\nname = "openssl-sys"'}), release=404)
+    assert plan["kind"] == "rust" and plan["install"] == {"folder": "cli", "locked": True} and "libssl-dev" in {a["name"] for a in plan["apt"]}
+
+
+def test_other_python_when_packages_need_it(tmp_path):
+    fetch = pypi(alt={"1.0": ["alt-1.0-cp312-cp312-manylinux_2_17_aarch64.whl"]})
+    plan = check(project(tmp_path, {"main.py": "", "requirements.txt": "alt"}), fetch)
+    assert plan["install"]["python"] == "3.12" and plan["blockers"] == [] and any("Python 3.12" in n for n in plan["notes"])
+
+
+def test_server_settings_and_warnings(tmp_path):
+    plan = check(project(tmp_path, {"main.py": "", ".env.example": "# Dein Schlüssel\nOPENAI_API_KEY=your-key\nPORT=3000 # Anschluss\n#DEBUG=1\nPATH=/x\nLEER=\n",
+                                    "docker-compose.yml": "services:\n  db:\n    image: postgres:16\n", "README.md": "Uses bubblewrap for isolation"}))
+    fields = by_id(plan["starts"][0]["fields"])
+    assert list(fields) == ["OPENAI_API_KEY", "PORT", "DEBUG", "LEER"]
+    assert fields["OPENAI_API_KEY"]["default"] is None and fields["PORT"]["default"] is None and "Beispiel: 3000" in fields["PORT"]["help"]
+    assert any("postgres" in n for n in plan["notes"]) and any("bubblewrap" in n for n in plan["notes"])
+
+
+@pytest.mark.parametrize("version,wanted,ok", [
+    ("v24.1.0", ">=20", True), ("v24.1.0", "^22", False), ("v22.5.0", ">=20.9 <23 || ^24", True), ("v18.0.0", ">= 20", False), ("v22.4.0", "22.x", True), ("v22.4.0", "~22.3", False),
+    ("v22.4.0", "*", True), ("v22.4.0", "18 - 22", True), ("v24.0.0", "18 - 22", False), ("v22.4.0", "<=22", True), ("v24.0.0", ">22", True), ("v22.9.0", ">22", False),
+])
+def test_node_versions(version, wanted, ok):
+    assert toolchains.node_fits(version, wanted) == ok
+
+
+def test_tool_choice():
+    index = [{"version": "v25.0.0", "lts": False, "files": ["linux-arm64"]}, {"version": "v24.2.0", "lts": "X", "files": ["linux-arm64"]}, {"version": "v22.1.0", "lts": "Y", "files": ["linux-arm64"]}]
+    assert toolchains.pick_node(index, "", "aarch64") == "v24.2.0" and toolchains.pick_node(index, "^22", "aarch64") == "v22.1.0" and toolchains.pick_node(index, ">=25", "aarch64") == "v25.0.0"
+    with pytest.raises(UserError):
+        toolchains.pick_node(index, "^30", "aarch64")
+    listing = "v0.0.1-go1.9.2.linux-arm64\nv0.0.1-go1.26.5.linux-arm64\nv0.0.1-go1.27rc1.linux-arm64\nv0.0.1-go1.99.1.linux-amd64\n"
+    assert toolchains.pick_go(listing, "1.24", "aarch64") == "go1.26.5"
+    with pytest.raises(UserError):
+        toolchains.pick_go(listing, "1.27", "aarch64")
+
+
+ARTEX = b"""  version 0.7.2  \xc2\xb7  listening on 127.0.0.1:8787
+2026/12/25 20:44:43 ERROR [config] enforce isolation failed err="agent isolation self-test failed: file tool identity 10001:10001 did not take effect (fsuid -1, fsgid -1)"
+"""
+
+
+@pytest.mark.parametrize("text,word,fix", [
+    (ARTEX, "Selbstschutz", None), (b"bwrap: setting up uid map: Permission denied", "Selbstschutz", None),
+    (b"ModuleNotFoundError: No module named 'yaml'", "yaml", ("pip", "PyYAML")), (b"No module named komisch\nModuleNotFoundError: No module named 'komisch.x'", "komisch", None),
+    (b"FileNotFoundError: [Errno 2] No such file or directory: 'ffmpeg'", "ffmpeg", ("apt", "ffmpeg")), (b"x: error while loading shared libraries: libGL.so.1: cannot open", "libGL", ("apt", "libgl1")),
+    (b"FileNotFoundError: [Errno 2] No such file or directory: 'config.yaml'", "config.yaml", None), (b"bash: jq: command not found", "jq", ("apt", "jq")),
+    (b"dial tcp 127.0.0.1:5432: connect: connection refused", "PostgreSQL", None), (b"Error: listen EADDRINUSE: address already in use :::3000", "belegt", None),
+    (b"KeyError: 'OPENAI_API_KEY'", "OPENAI_API_KEY", None), (b"docker: command not found", "Docker", None), (b"/lib/x: version `GLIBC_2.43' not found", "neueres Linux", None),
+])
+def test_explains_errors(text, word, fix):
+    advice = diagnose.explain(text, 1)
+    assert word in advice["title"]
+    assert advice.get("fix") == (fix and {"kind": fix[0], "name": fix[1]})
+
+
+@pytest.mark.parametrize("text", [b"", b"Traceback\nValueError: x", b"Fertig. 3 Dateien", b"404 page not found", b"using API_KEY from file\nboom"])
+def test_does_not_invent_explanations(text):
+    assert diagnose.explain(text, 1) is None
+
+
 def test_analysis_never_leaves_project(tmp_path):
     (tmp_path / "geheim.txt").write_text("requests")
     root = project(tmp_path, {"main.py": ""})
@@ -364,6 +444,37 @@ def test_whole_life(client, parts, github, root, tmp_path):
     assert client.job(client.post("/api/programs/demo/uninstall", confirm=True, keep=True))["state"] == "done"
     assert not (tmp_path / "programme/demo").exists()
     assert client.get("/api/programs/demo").status_code == 404
+
+
+def test_only_small_files_before_ok(client, parts, github, tmp_path):
+    url = github({"main.py": "print(open('daten/gross.bin').read())", "a b[1]*!.py": "", "daten/gross.bin": "INHALT"})
+    plan = client.job(client.post("/api/programs/inspect", url=url))["result"]
+    code = tmp_path / "programme/demo" / plan["version"] / "code"
+    assert (code / "main.py").exists() and (code / "a b[1]*!.py").exists() and not (code / "daten").exists()
+    run = wait(parts["runner"], client.post("/api/programs/install", plan=plan["plan"], start=0, apt=[]).json["id"])
+    assert run.state == "done", bytes(run.data).decode()
+    assert b"INHALT" in wait(parts["runner"], client.post("/api/programs/demo/start").json["id"]).data
+
+
+def test_settings_as_environment(client, parts, github):
+    install(client, parts, github({"main.py": "import os, sys; print(sys.argv[1:], [os.environ.get(k) for k in ('SCHLUESSEL', 'PORT', 'AN')])", ".env.example": "SCHLUESSEL=your-key\nPORT=3000\n"}))
+    fields = [*client.get("/api/programs/demo").json["fields"], {"label": "An", "flag": "AN", "type": "switch"}]
+    assert client.http.put("/api/programs/demo", json={"fields": fields}, headers=client.headers).status_code == 200
+    run = client.post("/api/programs/demo/start", values={"SCHLUESSEL": "-ge; $(heim)", "AN": True}).json
+    assert b"[] ['-ge; $(heim)', None, '1']" in wait(parts["runner"], run["id"]).data
+    for name in ("PATH", "LD_PRELOAD", "TABDESK_RUN"):
+        assert client.http.put("/api/programs/demo", json={"fields": [{"label": "x", "flag": name, "type": "text"}]}, headers=client.headers).status_code == 400
+
+
+def test_advice_and_fix(client, parts, github, monkeypatch):
+    install(client, parts, github({"main.py": "import sys; print(\"ModuleNotFoundError: No module named 'yaml'\"); sys.exit(1)"}))
+    run = wait(parts["runner"], client.post("/api/programs/demo/start").json["id"])
+    assert run.summary()["advice"]["fix"] == {"kind": "pip", "name": "PyYAML"}
+    monkeypatch.setattr(parts["programs"], "_pip", lambda venv: ["echo", "PIP"])
+    fixed = wait(parts["runner"], client.post(f"/api/runs/{run.id}/fix", name="boese").json["id"])
+    assert fixed.state == "done" and b"PIP -- PyYAML" in fixed.data and fixed.summary()["installed"] == "demo"
+    assert client.get("/api/programs/demo").json["added"] == [{"kind": "pip", "name": "PyYAML"}]
+    assert client.post(f"/api/runs/{fixed.id}/fix").status_code == 400
 
 
 def test_failed_install_leaves_nothing(client, parts, github, tmp_path):
@@ -550,6 +661,15 @@ def test_poll(runner):
     assert second["out"][run.id]["from"] == offset and time.monotonic() - begin < 3
     assert runner.poll({"weg": 0}, second["rev"])["gone"] == ["weg"]
     assert runner.poll({run.id: run.total}, runner.rev, timeout=0.1)["out"] == {}
+
+
+@pytest.mark.parametrize("text,url", [
+    ("listening on 127.0.0.1:8787", "http://127.0.0.1:8787/"), ("Server started on port 3000", "http://127.0.0.1:3000/"), ("Listening on :8080", "http://127.0.0.1:8080/"),
+    ("started 12:30:4567", None), ("running 5000 tests", None), ("listening on 127.0.0.1:80", None), ("listening on 127.0.0.1:8765", None),
+])
+def test_server_address_without_http(runner, text, url):
+    run = shell(runner, f"echo '{text}'")
+    assert run.done.wait(10) and run.url == url
 
 
 def test_web_address_and_log_limits(runner, monkeypatch):

@@ -453,6 +453,20 @@ test('Hochformat: Fenster füllt den Bildschirm, nichts ragt heraus', true, asyn
   await p.waitForTimeout(200);
 });
 
+test('Fehler wird erklärt', true, async (p) => {
+  await p.locator('.desk-icon', { hasText: /^Programme$/ }).tap();
+  await win(p, 'Programme').getByLabel('Link zum GitHub-Projekt').fill('https://github.com/ich/abbruch');
+  await win(p, 'Programme').getByRole('button', { name: 'Prüfen' }).tap();
+  await win(p, 'Programme').getByRole('button', { name: 'Installieren', exact: true }).tap();
+  const form = p.locator('.window.active .program-page');
+  await form.getByRole('button', { name: 'Starten' }).waitFor({ timeout: 30000 });
+  await form.getByLabel('Mein api key').waitFor();
+  await form.getByRole('button', { name: 'Starten' }).tap();
+  await p.locator('.run-advice').getByText('Dem Programm fehlt das Zusatzpaket „yaml“').waitFor({ timeout: 15000 });
+  await p.locator('.run-advice').getByRole('button', { name: /PyYAML.* installieren/ }).waitFor();
+  await shot(p, 'erklaerung');
+});
+
 test('Drehen: Fenster bleiben ganz sichtbar', true, async (p) => {
   await p.locator('.desk-icon', { hasText: 'Hilfe' }).tap();
   await p.setViewportSize({ width: 876, height: 1400 });

@@ -165,6 +165,22 @@ export async function openRun(run) {
       key('↑', '\x1b[A', 'Pfeil hoch'), key('↓', '\x1b[B', 'Pfeil runter'), key('←', '\x1b[D', 'Pfeil links'), key('→', '\x1b[C', 'Pfeil rechts')),
     h('div', { class: 'line' }, input, h('button', { class: 'button primary', 'aria-label': 'Senden' }, icon('send'), h('span', {}, 'Senden'))));
 
+  // Verständliche Erklärung, wenn TabDesk die Fehlermeldung kennt.
+  const advice = h('div', { class: 'callout bad run-advice', role: 'status', hidden: true });
+  let advised = null;
+  function paintAdvice(r) {
+    const a = isActive(r) ? null : r.advice;
+    if (a === advised || (a && advised && a.title === advised.title)) return;
+    advised = a || null;
+    advice.hidden = !a;
+    if (!a) return;
+    const fix = a.fix && h('button', { type: 'button', class: 'button small primary', onclick: () => guard(async () => {
+      fix.disabled = true;
+      try { const next = add(await api.post(`runs/${win.runId}/fix`)); win.close(); openRun(next); } finally { fix.disabled = false; }
+    }) }, `„${a.fix.name}“ installieren`);
+    advice.replaceChildren(icon('warn'), h('div', {}, h('strong', {}, a.title), h('p', {}, a.text), fix || null));
+  }
+
   let term = null;
   let unwatch = () => {};
   const current = () => runs.get(win.runId) || win.run;
@@ -181,6 +197,7 @@ export async function openRun(run) {
       active && tool('stop', 'Stoppen', () => stop(r)),
     ].filter(Boolean));
     line.hidden = !active || r.kind === 'install';
+    paintAdvice(r);
     if (!active) usage.replaceChildren();
   }
   async function copyText() {
@@ -200,7 +217,7 @@ export async function openRun(run) {
 
   const win = new Win({
     app: `run:${run.id}`, title: run.title, appIcon: () => runIcon(run), width: 60, height: 38,
-    content: h('div', { class: 'run' }, h('div', { class: 'run-head' }, status, tools), host, line),
+    content: h('div', { class: 'run' }, h('div', { class: 'run-head' }, status, tools), advice, host, line),
     onClose: () => {
       unwatch(); unusage(); clearInterval(clock); live.removeEventListener('change', paint); size.disconnect(); term?.dispose();
       const r = current();

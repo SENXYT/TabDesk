@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+# Jeder parallele Testlauf bekommt einen eigenen Anschluss.
+PORT = 8691 + int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:])
 REPO = Path(__file__).resolve().parent.parent
 
 
@@ -39,7 +41,7 @@ esac''')
     env = {
         "PATH": f"{prefix}/bin:/usr/bin:/bin", "HOME": str(home), "PREFIX": str(prefix), "TERMUX_VERSION": "0.119",
         "TABDESK_TEST": "1", "TABDESK_SHARED": str(shared), "TABDESK_FILES": str(shared / "TabDesk"), "TABDESK_WAIT": "1",
-        "TABDESK_PORT": "8691", "PYTHONPATH": site, "PIP_NO_INDEX": "1", "LANG": "C.UTF-8",
+        "TABDESK_PORT": str(PORT), "PYTHONPATH": site, "PIP_NO_INDEX": "1", "LANG": "C.UTF-8",
     }
 
     def run(*argv, **extra):
@@ -71,7 +73,7 @@ def test_install_twice_then_start_button(termux):
     pressed = termux(str(button))
     assert pressed.returncode == 0, pressed.stderr
     calls = termux.calls.read_text()
-    assert "termux-open-url http://127.0.0.1:8691/#start=" in calls and "termux-wake-lock" in calls
+    assert f"termux-open-url http://127.0.0.1:{PORT}/#start=" in calls and "termux-wake-lock" in calls
     assert "termux-open --content-type" not in calls
     assert "läuft." in termux(str(termux.prefix / "bin/tabdesk"), "status").stdout
 
@@ -81,7 +83,8 @@ def test_start_button_shows_errors(termux):
     import socket
 
     with socket.socket() as blocker:
-        blocker.bind(("127.0.0.1", 8691))
+        blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        blocker.bind(("127.0.0.1", PORT))
         blocker.listen()
         termux(str(termux.home / ".shortcuts/tasks/TabDesk"))
     assert "termux-open --content-type text/plain" in termux.calls.read_text()

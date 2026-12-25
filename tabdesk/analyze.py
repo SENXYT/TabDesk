@@ -7,6 +7,7 @@ was dagegen spricht. Erst nach dem OK des Nutzers wird daraus eine Installation.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import os
 import re
@@ -55,9 +56,15 @@ OTHER_SYSTEMS = {".sln": "Windows", ".csproj": "Windows", ".vcxproj": "Windows",
 class Project:
     """Liest Dateien des Projekts, folgt dabei nie Verknüpfungen nach draußen."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, names: list[str] | None = None):
+        """names: Inhaltsverzeichnis, wenn noch nicht alle Dateien geladen sind."""
         self.root = root
         self.files: list[str] = []
+        if names is not None:
+            kept = [n for n in names if not any(d in SKIP_DIRS or d.endswith(".egg-info") for d in n.split("/")[:-1])]
+            self.files = sorted(kept, key=lambda f: (f.count("/"), f))[:20_000]
+            self.top = {f for f in self.files if "/" not in f}
+            return
         for folder, dirs, names in os.walk(root):
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.endswith(".egg-info"))
             rel = os.path.relpath(folder, root)
@@ -82,6 +89,16 @@ class Project:
 
     def python_files(self, side: bool = False) -> list[str]:
         return [f for f in self.files if f.endswith(".py") and (side or not SIDE_DIRS & set(f.lower().split("/")[:-1])) and not re.search(r"(^|/)(test_[^/]*|conftest|[^/]*_test)\.py$", f)][:400]
+
+
+def wanted_files(names: list[str]) -> list[str]:
+    """Die wenigen Dateien, die für die Prüfung nötig sind. Der Rest wird erst nach dem OK geladen."""
+    project = Project(Path("."), names)
+    top = r"(?i)(readme[^/]*|.*\.(toml|cfg|in|txt|mod|sum|go|py|sh|bash|gradle|kts)|cargo\.lock|package\.json|\.?env\.[^/]*|example\.env|sample\.env|(docker-)?compose[^/]*\.ya?ml|\.gitattributes|\.nvmrc|[^/.]+)"
+    found = [f for f in project.files if "/" not in f and re.fullmatch(top, f)]
+    found += [f for f in project.files if "/" in f and (f.endswith(("/Cargo.toml", "/requirements.txt")) or f.startswith("requirements/") or re.fullmatch(r"(cmd/)?[^/]+/main\.go", f)
+                                                       or (f.count("/") == 1 and (f.endswith((".sh", ".bash")) or "." not in f)))][:300]
+    return found + [f for f in project.python_files() if "/" in f][:1200]
 
 
 # --- Python ------------------------------------------------------------------------------------
@@ -137,6 +154,16 @@ def _toml_requires(data: dict) -> tuple[list[str], list[str]]:
     for group in extras:
         lines += [_poetry_line(d, wanted[d]) if d in wanted else d for d in groups[group] if isinstance(d, str)]
     return lines, extras
+
+
+def _python_needs(project: Project, data: dict) -> str | None:
+    needs = data.get("project", {}).get("requires-python") or data.get("tool", {}).get("poetry", {}).get("dependencies", {}).get("python")
+    if not needs:
+        found = re.search(r"python_requires\s*=\s*[\"']?([^\"'\n]+)", project.read("setup.py") + "\n" + project.read("setup.cfg"))
+        needs = found[1].strip(" ,)") if found else None
+    if isinstance(needs, str) and needs.startswith(("^", "~")) and "=" not in needs[:2]:
+        needs = f">={needs[1:]}" + (",<4" if needs[0] == "^" else "")
+    return needs if isinstance(needs, str) else None
 
 
 def _setup_requires(project: Project) -> list[str]:
@@ -291,6 +318,9 @@ def fields_for(project: Project, start: dict) -> list[dict]:
     return best or forms.from_readme(project.readme(), start["label"].split()[-1])
 
 
+PYTHONS = ["3.13", "3.12", "3.14", "3.11", "3.10"]
+
+
 def _python_plan(project: Project, repo: str, fetch: Fetch, python: str, arch: str, plan: dict, peek) -> bool:
     data = _toml(project.read("pyproject.toml"))
     code = project.python_files()
@@ -366,8 +396,28 @@ def _python_plan(project: Project, repo: str, fetch: Fetch, python: str, arch: s
             plan["notes"].append(f"Diese Angabe konnte TabDesk nicht prüfen: {line[:120]}")
             continue
         requirements.setdefault(canonicalize_name(req.name), req)
-    with ThreadPoolExecutor(8) as pool:
-        packages = list(pool.map(lambda r: check_package(r, fetch, python or "3.13", arch, peek), list(requirements.values())[:80]))
+    needs = _python_needs(project, data)
+
+    def check_all(version: str) -> list[dict]:
+        with ThreadPoolExecutor(8) as pool:
+            return list(pool.map(lambda r: check_package(r, fetch, version, arch, peek), list(requirements.values())[:80]))
+
+    fetch, peek = functools.cache(fetch), functools.cache(peek)  # sonst lädt jede Python-Version alles neu
+    packages = check_all(python or "3.13")
+    own = ""
+    if python and (not _python_ok(needs, python) or any(p["state"] == "blocked" for p in packages)):
+        # Vielleicht passt eine andere Python-Version. Die lädt TabDesk dann nur für dieses Programm.
+        fixed = sum(p["state"] == "blocked" for p in packages) if _python_ok(needs, python) else len(packages) + 1
+        for version in PYTHONS:
+            if version != python and _python_ok(needs, version):
+                other = check_all(version)
+                blocked = sum(p["state"] == "blocked" for p in other)
+                if blocked < fixed:
+                    fixed, packages, own = blocked, other, version
+                if not blocked:
+                    break
+    if own:
+        plan["notes"].append(f"Das Programm passt nicht zu Python {python} aus Debian. TabDesk lädt dafür zusätzlich Python {own}.")
     plan["packages"] = packages
     for option in options:
         if re.match(r"(--extra-index-url|--index-url|-i|--find-links|-f|--trusted-host)", option):
@@ -375,13 +425,7 @@ def _python_plan(project: Project, repo: str, fetch: Fetch, python: str, arch: s
     for package in packages:
         if package["state"] == "blocked":
             plan["blockers"].append(f"Das Paket „{package['name']}“ {package['note']}.")
-    needs = data.get("project", {}).get("requires-python") or data.get("tool", {}).get("poetry", {}).get("dependencies", {}).get("python")
-    if not needs:
-        found = re.search(r"python_requires\s*=\s*[\"']?([^\"'\n]+)", project.read("setup.py") + "\n" + project.read("setup.cfg"))
-        needs = found[1].strip(" ,)") if found else None
-    if isinstance(needs, str) and needs.startswith(("^", "~")) and "=" not in needs[:2]:
-        needs = f">={needs[1:]}" + (",<4" if needs[0] == "^" else "")
-    if python and not _python_ok(needs, python):
+    if python and not own and not _python_ok(needs, python):
         plan["blockers"].append(f"Das Programm braucht Python {needs}, in Debian ist Python {python}.")
 
     apt = [(p, f"für {name}") for name in dict.fromkeys([*requirements, canonicalize_name(repo), canonicalize_name(str(data.get("project", {}).get("name") or repo))]) for p in APT.get(name, [])]
@@ -395,12 +439,15 @@ def _python_plan(project: Project, repo: str, fetch: Fetch, python: str, arch: s
         if toolkit == "Tkinter":
             apt.append(("python3-tk", "für das Programmfenster"))
     plan.update(kind="python", starts=starts)
-    plan["install"] = {"requirements": requirement_file, "package": is_package, "extras": extras, "names": [str(r) for r in requirements.values()] if guessed else []}
+    plan["install"] = {"requirements": requirement_file, "package": is_package, "extras": extras, "python": own, "names": [str(r) for r in requirements.values()] if guessed else []}
     _add_apt(plan, apt)
     return True
 
 
 # --- Andere Arten ------------------------------------------------------------------------------------
+
+
+NATIVE_NODE = {"better-sqlite3", "sqlite3", "bcrypt", "canvas", "node-pty", "usb", "serialport", "argon2", "re2", "isolated-vm"}
 
 
 def _node_plan(project: Project, plan: dict) -> bool:
@@ -409,16 +456,22 @@ def _node_plan(project: Project, plan: dict) -> bool:
         assert isinstance(data, dict)
     except (ValueError, AssertionError):
         return False
-    deps = {**(data.get("dependencies") or {}), **(data.get("optionalDependencies") or {})}
-    every = {**deps, **(data.get("devDependencies") or {})}
+
+    def table(key: str) -> dict:
+        return data[key] if isinstance(data.get(key), dict) else {}
+
+    deps = {**table("dependencies"), **table("optionalDependencies")}
+    every = {**deps, **table("devDependencies")}
+    scripts = table("scripts")
     starts = []
     bins = data.get("bin")
     bins = {str(data.get("name") or "start").split("/")[-1]: bins} if isinstance(bins, str) else bins if isinstance(bins, dict) else {}
     for name, file in bins.items():
         if isinstance(file, str) and ".." not in file:
             starts.append({"label": name, "argv": ["node", f"{{code}}/{file.removeprefix('./')}"], "file": file, "cwd": "results"})
-    if "start" in (data.get("scripts") or {}):
-        starts.append({"label": "npm start", "argv": ["npm", "start", "--"], "file": "", "cwd": "code"})
+    for name in ("start", "start:prod", "serve", "preview", "dev"):
+        if name in scripts:
+            starts.append({"label": f"npm run {name}", "argv": ["npm", "run", name, "--"], "file": "", "cwd": "code"})
     main = data.get("main") if isinstance(data.get("main"), str) else "index.js"
     if not starts and main.removeprefix("./") in project.files:
         starts.append({"label": f"node {main}", "argv": ["node", main], "file": main, "cwd": "code"})
@@ -426,10 +479,83 @@ def _node_plan(project: Project, plan: dict) -> bool:
         return False
     if "electron" in every:
         plan["gui"] = "Electron"
+    manager = str(data.get("packageManager") or "")
+    match = re.fullmatch(r"(pnpm|yarn|npm|bun)@(\d+(?:\.\d+)*)\S*", manager)
+    tool, version = (match[1], match[2]) if match else next(((t, "") for t, f in (("pnpm", "pnpm-lock.yaml"), ("yarn", "yarn.lock"), ("bun", "bun.lock"), ("bun", "bun.lockb")) if f in project.top), ("npm", ""))
+    if any("bun " in str(v) for v in scripts.values()) and tool == "npm":
+        tool, version = "bun", ""
+    engines = str(table("engines").get("node") or "")
+    if not engines and re.fullmatch(r"v?\d+(\.\d+)*\s*", project.read(".nvmrc") or "-"):
+        engines = f">={project.read('.nvmrc').strip().lstrip('v')}"
     plan.update(kind="node", starts=starts)
     plan["packages"] = [{"name": n, "spec": str(v), "version": "", "size": None, "state": "ok", "note": ""} for n, v in list(deps.items())[:80]]
-    plan["install"] = {"lock": "package-lock.json" in project.top, "build": "build" in (data.get("scripts") or {}) and bool(data.get("devDependencies"))}
-    _add_apt(plan, [("nodejs", "führt das Programm aus"), ("npm", "lädt die Zusatzpakete, bringt selbst viele kleine Pakete mit")])
+    dev_needed = any(s["argv"][0] == "npm" for s in starts) or "build" in scripts or "prepare" in scripts
+    plan["install"] = {"lock": "package-lock.json" in project.top or "npm-shrinkwrap.json" in project.top, "build": "build" in scripts, "dev": dev_needed, "node": engines, "manager": tool, "manager_version": version}
+    plan["tools"] = [f"Node.js {engines}".strip() + " von nodejs.org", *([f"{tool} (Paketverwaltung)"] if tool != "npm" else [])]
+    _add_apt(plan, [("libatomic1", "für Node.js")])
+    _add_apt(plan, [(p, "zum Bauen einzelner Zusatzpakete, falls die Installation sonst abbricht") for p in ("build-essential", "python3")], on=bool(NATIVE_NODE & set(every)))
+    return True
+
+
+# --- Go und Rust aus dem Quelltext bauen -----------------------------------------------------------
+
+CRATE_APT = {"openssl-sys": ["libssl-dev"], "alsa-sys": ["libasound2-dev"], "libdbus-sys": ["libdbus-1-dev"], "libudev-sys": ["libudev-dev"], "libsqlite3-sys": [], "pcap": ["libpcap-dev"], "libclang-sys": ["clang"], "clang-sys": ["clang"],
+             "clang-runtime": ["clang"], "protobuf-src": ["cmake"], "cmake": ["cmake"], "prost-build": ["protobuf-compiler"], "yeslogic-fontconfig-sys": ["libfontconfig-dev"], "fontconfig-sys": ["libfontconfig-dev"]}
+RUST_GUI = {"eframe", "iced", "gtk4", "gtk", "tauri", "slint", "druid", "bevy", "winit", "egui"}
+
+
+def _go_plan(project: Project, repo: str, plan: dict) -> bool:
+    text = project.read("go.mod")
+    mains = []
+    for file in project.files:
+        folder = os.path.dirname(file)
+        if file.endswith(".go") and not file.endswith("_test.go") and (not folder or re.fullmatch(r"(cmd/)?[^/]+/main\.go", file)):
+            if re.search(r"^package main\b", project.read(file), re.M) and folder not in mains:
+                mains.append(folder)
+    if not text or not mains:
+        return False
+    module = (re.search(r"^module\s+(\S+)", text, re.M) or ["", repo])[1]
+    module_name = next(p for p in reversed(module.split("/")) if not re.fullmatch(r"v\d+", p))
+    named = [(f, os.path.basename(f) if f else module_name) for f in mains]
+    named.sort(key=lambda m: (canonicalize_name(m[1]) != canonicalize_name(repo), bool(m[0]), m[0].split("/")[0] in SIDE_DIRS, m[0]))
+    version = re.search(r"^(?:toolchain\s+go|go\s+)(\d[\d.]*)", text, re.M)
+    plan.update(kind="go", starts=[{"label": n, "argv": [f"{{venv}}/bin/{n}"], "file": f"{f}/main.go" if f else "main.go", "cwd": "results"} for f, n in named[:8]])
+    cgo = bool(re.search(r"mattn/go-sqlite3|google/gopacket|libpcap", text))
+    plan["install"] = {"go": version[1] if version else "1.0", "targets": {n: f"./{f}" if f else "." for f, n in named[:8]}, "cgo": cgo}
+    plan["tools"] = ["Go von golang.org, baut das Programm aus dem Quelltext"]
+    if cgo:
+        _add_apt(plan, [(p, "zum Bauen") for p in ("build-essential", "libpcap-dev") if p != "libpcap-dev" or "pcap" in text])
+    if re.search(r"fyne\.io|gioui\.org|wailsapp", text):
+        plan["gui"] = "Go"
+    return True
+
+
+def _rust_plan(project: Project, repo: str, plan: dict) -> bool:
+    found = []
+    for file in (f for f in project.files if f == "Cargo.toml" or f.endswith("/Cargo.toml")):
+        data, folder = _toml(project.read(file)), os.path.dirname(file)
+        if not isinstance(data.get("package"), dict) or SIDE_DIRS & set(folder.split("/")):
+            continue
+        prefix = f"{folder}/" if folder else ""
+        bins = [b.get("name") for b in data.get("bin") or [] if isinstance(b, dict)]
+        if f"{prefix}src/main.rs" in project.files and not bins:
+            bins = [data["package"].get("default-run") or data["package"].get("name")]
+        bins += [Path(f).stem for f in project.files if f.startswith(f"{prefix}src/bin/") and f.endswith(".rs")]
+        found += [(folder, b) for b in dict.fromkeys(bins) if isinstance(b, str) and re.fullmatch(r"[\w.-]+", b)]
+        if RUST_GUI & set(data.get("dependencies") or {}):
+            plan["gui"] = "Rust"
+    if not found:
+        return False
+    found.sort(key=lambda f: (canonicalize_name(f[1]) != canonicalize_name(repo), "cli" not in f[1], f[0].count("/"), f[0]))
+    folder = found[0][0]
+    plan.update(kind="rust", starts=[{"label": b, "argv": [f"{{venv}}/bin/{b}"], "file": "", "cwd": "results"} for f, b in found if f == folder][:8])
+    lock = project.read("Cargo.lock", 5_000_000)
+    plan["install"] = {"folder": folder or ".", "locked": bool(lock)}
+    plan["tools"] = ["Rust von rust-lang.org, baut das Programm aus dem Quelltext"]
+    plan["notes"].append("Rust-Programme zu bauen dauert auf dem Tablet oft 5 bis 30 Minuten und braucht mehrere GB Platz. Schließe das Tablet am besten ans Ladegerät an.")
+    _add_apt(plan, [(p, "zum Bauen") for p in ("build-essential", "pkg-config")])
+    crates = set(re.findall(r'^name = "([^"]+)"', lock, re.M))
+    _add_apt(plan, [(p, f"für {crate}") for crate, packages in CRATE_APT.items() if crate in crates for p in packages])
     return True
 
 
@@ -474,16 +600,46 @@ def pick_asset(release: object, arch: str) -> tuple[dict | None, list[str]]:
     return (good[0][4] if good else None), names
 
 
-def _release_plan(repo: str, release: object, arch: str, plan: dict, compiled: str) -> bool:
-    asset, names = pick_asset(release, arch)
-    if asset:
-        plan.update(kind="binary", starts=[{"label": repo, "argv": ["{binary}"], "file": "", "cwd": "results"}])
-        plan["install"] = {"url": asset.get("browser_download_url"), "name": asset["name"], "digest": asset.get("digest") or "", "tag": release.get("tag_name") or ""}
-        plan["packages"] = [{"name": asset["name"], "spec": "", "version": release.get("tag_name") or "", "size": asset.get("size"), "state": "ok", "note": "fertiges Programm aus dem GitHub-Release"}]
-        return True
+def _asset_plan(repo: str, release: object, arch: str, plan: dict) -> bool:
+    """Fertiges Programm, .deb-Paket oder .jar aus dem neuesten Release."""
+    asset, _ = pick_asset(release, arch)
+    assets = [a for a in (release.get("assets") or [] if isinstance(release, dict) else []) if isinstance(a, dict) and isinstance(a.get("name"), str)]
+    debian = "arm64" if arch == "aarch64" else "amd64"
+    kind, start = "binary", {"label": repo, "argv": ["{binary}"], "file": "", "cwd": "auto"}
+    if not asset:
+        asset = next((a for a in assets if re.search(rf"(?:{debian}|{arch}|_all)\.deb$", a["name"].lower())), None)
+        kind, start = "apt", {**start, "cwd": "results"}
+    if not asset:
+        jars = [a for a in assets if a["name"].lower().endswith(".jar") and not re.search(r"sources|javadoc|(windows|darwin|macos|x86_64|amd64)", a["name"].lower())]
+        asset = min(jars, key=lambda a: len(a["name"]), default=None)
+        kind, start = "binary", {**start, "argv": ["java", "-jar", "{binary}"]}
+        if asset:
+            _add_apt(plan, [("default-jre-headless", "Java, führt das Programm aus")])
+    if not asset or not asset.get("browser_download_url"):
+        return False
+    tag = release.get("tag_name") or ""
+    plan.update(kind=kind, starts=[start])
+    plan["install"] = {"url": asset["browser_download_url"], "name": asset["name"], "digest": asset.get("digest") or "", "tag": tag}
+    plan["packages"] = [{"name": asset["name"], "spec": "", "version": tag, "size": asset.get("size"), "state": "ok", "note": "fertiges Programm aus dem GitHub-Release"}]
+    return True
+
+
+def _debian_plan(repo: str, debian: dict | None, plan: dict) -> bool:
+    """Viele bekannte Programme gibt es fertig in Debian."""
+    if not debian:
+        return False
+    plan.update(kind="apt", starts=[{"label": repo, "argv": ["{binary}"], "file": "", "cwd": "results"}])
+    plan["install"] = {"package": debian["name"], "tag": debian["version"]}
+    plan["packages"] = [{"name": debian["name"], "spec": "", "version": debian["version"], "size": debian.get("size"), "state": "ok", "note": "fertiges Paket aus Debian"}]
+    plan["notes"].append("Für ARM64 gibt es auf GitHub keine fertige Datei. Debian hat das Programm aber in seiner Paketsammlung, vielleicht nicht in der allerneuesten Version.")
+    return True
+
+
+def _why_not(release: object, arch: str, plan: dict, compiled: str) -> bool:
+    _, names = pick_asset(release, arch)
     text = " ".join(names).lower()
-    if re.search(r"(aarch64|arm64)[^ ]*\.(deb|appimage)|_arm64\.deb", text):
-        reason = "Dieses Programm gibt es für ARM64 nur als .deb- oder AppImage-Paket. Das kann TabDesk noch nicht."
+    if re.search(r"(aarch64|arm64)[^ ]*\.appimage", text):
+        reason = "Dieses Programm gibt es für ARM64 nur als AppImage. Das kommt frühestens mit Phase 3."
     elif re.search(r"linux[^ ]*(x86_64|amd64|x64)|(x86_64|amd64|x64)[^ ]*linux|amd64\.deb|\.appimage", text):
         reason = "Dieses Programm gibt es für Linux nur mit Intel/AMD-Prozessor (x86_64), nicht für ARM64. Auf deinem Tablet läuft es nicht."
     elif re.search(r"\.(exe|msi)\b", text):
@@ -500,12 +656,12 @@ def _release_plan(repo: str, release: object, arch: str, plan: dict, compiled: s
     return True
 
 
-def _add_apt(plan: dict, items: list[tuple[str, str]]) -> None:
+def _add_apt(plan: dict, items: list[tuple[str, str]], on: bool = True) -> None:
     known = {a["name"] for a in plan["apt"]}
     for name, why in items:
         if name not in known and re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", name):
             known.add(name)
-            plan["apt"].append({"name": name, "why": why})
+            plan["apt"].append({"name": name, "why": why, "on": on})
 
 
 def _readme_apt(readme: str) -> list[tuple[str, str]]:
@@ -516,16 +672,38 @@ def _readme_apt(readme: str) -> list[tuple[str, str]]:
     return found[:15]
 
 
+def _warn_limits(project: Project, plan: dict) -> None:
+    """Sagt schon vor dem Installieren, was unter proot erfahrungsgemäß Ärger macht."""
+    compose = "".join(project.read(f) for f in project.top if re.fullmatch(r"(docker-)?compose[^/]*\.ya?ml", f))
+    images = re.findall(r"^\s*image:\s*[\"']?(?:\S*/)?(postgres|pgvector|mysql|mariadb|redis|valkey|mongo|elasticsearch|opensearch|rabbitmq|minio|qdrant|clickhouse)", compose, re.M)
+    if images:
+        plan["notes"].append(f"Das Projekt startet normalerweise in Docker zusammen mit: {', '.join(sorted(set(images)))}. Diese Dienste richtet TabDesk nicht ein. Braucht das Programm sie zwingend, startet es nicht.")
+    found = re.findall(r"\b(bubblewrap|bwrap|firejail|nsjail|gvisor|seccomp|user namespaces?|network namespaces?|CAP_[A-Z_]+|eBPF|/dev/kvm|systemd|systemctl|WireGuard|iptables|nftables)\b", project.readme(), re.I)
+    if found:
+        names = ", ".join(sorted({f.lower() for f in found})[:5])
+        plan["notes"].append(f"In der Anleitung kommt vor: {names}. Das geht auf Android ohne Root nicht. Einzelne Funktionen oder das ganze Programm könnten deshalb nicht laufen.")
+
+
 def analyze(root: Path, repo: str, *, fetch: Fetch, python: str, arch: str, release: object = None, peek=lambda url: None,
-            apt_names: set[str] | None = None) -> dict:
-    project = Project(root)
-    plan: dict = {"kind": None, "starts": [], "packages": [], "apt": [], "notes": [], "blockers": [], "gui": "", "install": {}, "fields": []}
+            apt_names: set[str] | None = None, names: list[str] | None = None, debian: dict | None = None) -> dict:
+    project = Project(root, names)
+    plan: dict = {"kind": None, "starts": [], "packages": [], "apt": [], "notes": [], "blockers": [], "gui": "", "install": {}, "fields": [], "tools": []}
     compiled = next((lang for file, lang in (("Cargo.toml", "Rust"), ("go.mod", "Go"), ("CMakeLists.txt", "C/C++"), ("meson.build", "C"), ("configure.ac", "C"), ("Makefile", "C"), ("pom.xml", "Java"), ("build.gradle", "Java"), ("build.gradle.kts", "Java/Kotlin"), ("Package.swift", "Swift"), ("pubspec.yaml", "Dart"))
                      if file in project.top and not (file == "Makefile" and not any(f.endswith((".c", ".cpp", ".cc")) for f in project.files))), "")
     native = compiled in ("Rust", "Go", "C/C++", "C") and not ({"pyproject.toml", "setup.py", "requirements.txt"} & project.top)
-    done = (native and _release_plan(repo, release, arch, plan, compiled)) or _python_plan(project, repo, fetch, python, arch, plan, peek) \
-        or ("package.json" in project.top and _node_plan(project, plan)) or (not compiled and _script_plan(project, repo, plan)) \
-        or _release_plan(repo, release, arch, plan, compiled)
+
+    def prebuilt() -> bool:
+        return _asset_plan(repo, release, arch, plan) or _debian_plan(repo, debian, plan)
+
+    def from_source() -> bool:
+        built = (compiled == "Go" and _go_plan(project, repo, plan)) or (compiled == "Rust" and _rust_plan(project, repo, plan))
+        if built and release is None:
+            plan["notes"].append("GitHub hat nicht geantwortet. Vielleicht gibt es ein fertiges Programm, das schneller installiert wäre. Versuche es dann in einer Stunde noch einmal.")
+        return built
+
+    python_plan = (lambda: False) if native else lambda: _python_plan(project, repo, fetch, python, arch, plan, peek)
+    done = ((native and (prebuilt() or from_source())) or python_plan() or ("package.json" in project.top and _node_plan(project, plan))
+            or (not compiled and _script_plan(project, repo, plan)) or (not native and (prebuilt() or from_source())) or _why_not(release, arch, plan, compiled))
     if not done:
         other = next((system for ext, system in OTHER_SYSTEMS.items() if any(f.endswith(ext) or f"{ext}/" in f for f in project.files)), "")
         if other:
@@ -539,18 +717,20 @@ def analyze(root: Path, repo: str, *, fetch: Fetch, python: str, arch: str, rele
         plan["blockers"].append(reason)
         return plan
     if plan["kind"]:
-        if plan["kind"] != "binary":
+        if plan["kind"] not in ("binary", "apt"):
             if apt_names:
                 _add_apt(plan, [a for a in _readme_apt(project.readme()) if a[0] != canonicalize_name(repo)])
                 missing = [a["name"] for a in plan["apt"] if a["name"] not in apt_names]
                 plan["apt"] = [a for a in plan["apt"] if a["name"] in apt_names]
                 if missing:
                     plan["notes"].append(f"Diese Zusätze gibt es in Debian nicht unter diesem Namen: {', '.join(missing)}.")
+        settings = forms.from_env_file(next((t for f in forms.ENV_FILES if (t := project.read(f))), ""))
         for start in plan["starts"]:
-            start["fields"] = fields_for(project, start)
+            start["fields"] = forms.unique([*fields_for(project, start), *settings])
+        _warn_limits(project, plan)
         if plan["gui"]:
             plan["notes"].append(f"Das Programm hat ein eigenes Fenster ({plan['gui']}). Installieren geht schon, starten kannst du es erst ab Phase 3.")
-        if ".gitmodules" in project.top:
+        if ".gitmodules" in project.top and plan["kind"] not in ("binary", "apt"):
             plan["notes"].append("Das Projekt bindet weitere Projekte ein, die TabDesk nicht mitlädt.")
     return plan
 

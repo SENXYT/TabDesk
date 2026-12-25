@@ -384,6 +384,38 @@ def unique(fields: list[dict]) -> list[dict]:
     return list(seen.values())[:MAX_FIELDS]
 
 
+# --- Einstellungen über Umgebungsvariablen ------------------------------------------------
+
+ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{1,80}")
+# Diese gehören TabDesk oder dem System.
+ENV_TABOO = re.compile(r"(PATH|HOME|USER|SHELL|TERM|LANG|PWD|VIRTUAL_ENV|LD_.*|LC_.*|TABDESK_.*|PROOT_.*)")
+ENV_FILES = (".env.example", ".env.sample", ".env.template", ".env.dist", "env.example", ".env.local.example", "example.env", "sample.env")
+
+
+def from_env_file(text: str) -> list[dict]:
+    """Viele Programme mit eigenem Server erwarten ihre Einstellungen so: NAME=wert"""
+    fields, notes = [], []
+    for line in text.splitlines():
+        line = line.strip()
+        match = re.fullmatch(r"(#\s?)?(?:export\s+)?([A-Z][A-Z0-9_]+)\s*=\s*(.*)", line)
+        if not match:
+            notes = [*notes, line.lstrip("# ").strip()][-2:] if line.startswith("#") else []
+            continue
+        _, name, value = match.groups()
+        quoted = re.match(r"(['\"])(.*?)\1", value)
+        value, _, side = (quoted[2], "", value[quoted.end():].lstrip(" #")) if quoted else value.partition(" #")
+        value = value.strip()
+        if ENV_TABOO.fullmatch(name):
+            continue
+        if re.search(r"your|change|replace|example\.|xxx|<.*>|\.\.\.|\$\{|placeholder|dein", value, re.I):
+            value = ""
+        # Der Beispielwert gilt oft nur für Docker. Deshalb zeigen, aber nicht von selbst übergeben.
+        example = f"Beispiel: {value[:80]}" if value else ""
+        fields.append(make_field(name.lower(), name, type_="text", help_=" ".join(n for n in [*notes, side.strip(), example] if n)))
+        notes = []
+    return unique(fields)
+
+
 # --- Hilfetext und README ------------------------------------------------------------------------
 
 _OPTION = re.compile(r"^ {1,8}(-{1,2}[A-Za-z0-9][\w-]*(?:[ =](?:<[^>]+>|\[[^\]]+\]|\{[^}]+\}|[A-Z][\w.|/-]*))*(?:(?:, | )-{1,2}[A-Za-z0-9][\w-]*(?:/--[\w-]+)?(?:[ =](?:<[^>]+>|\[[^\]]+\]|\{[^}]+\}|[A-Z][\w.|/-]*))*)*)(?:\s{2,}(.*))?$")

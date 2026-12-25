@@ -69,10 +69,15 @@ if __name__ == "__main__":
         print("Hallo", input())
         time.sleep(600)
 ''')
-git = ["git", "-C", str(demo), "-c", "user.name=t", "-c", "user.email=t@t"]
-subprocess.run([*git, "init", "-q"], check=True)
-subprocess.run([*git, "add", "-A"], check=True)
-subprocess.run([*git, "commit", "-qm", "x"], check=True)
+broken = demo.parent / "abbruch"
+broken.mkdir()
+(broken / "main.py").write_text("import sys\nprint(\"ModuleNotFoundError: No module named 'yaml'\")\nsys.exit(1)\n")
+(broken / ".env.example").write_text("# Zugang zum Dienst\nMEIN_API_KEY=your-key\nPORT=3000\n")
+for folder in (demo, broken):
+    git = ["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], check=True)
 print(root, flush=True)
 print(f"http://127.0.0.1:{port}/#start={Auth(state).new_code()}", flush=True)
 cli.serve(platform)

@@ -17,7 +17,7 @@ export async function loadPrograms() {
   changed.dispatchEvent(new Event('change'));
 }
 
-const KIND = { python: 'Python-Programm', node: 'Node.js-Programm', script: 'Shell-Skript', binary: 'Fertiges Linux-Programm' };
+const KIND = { python: 'Python-Programm', node: 'Node.js-Programm', script: 'Shell-Skript', binary: 'Fertiges Linux-Programm', apt: 'Debian-Programm', go: 'Go-Programm', rust: 'Rust-Programm' };
 const act = (label, action, { name, type = '', disabled = false } = {}) => h('button', { type: 'button', class: `button ${type}`, disabled, onclick: () => guard(action) }, name ? icon(name) : null, label);
 
 live.addEventListener('ended', async ({ detail: run }) => {
@@ -50,7 +50,7 @@ export function openStore(url = '') {
 
   async function check(body_) {
     const cancel = act('Abbrechen', () => api.post(`jobs/${job.id}/cancel`));
-    body.replaceChildren(h('div', { class: 'wait' }, h('div', { class: 'spinner' }), h('p', {}, 'TabDesk lädt das Projekt und sieht nach, was es braucht. Dabei wird noch nichts installiert oder gestartet.'), cancel));
+    body.replaceChildren(h('div', { class: 'wait' }, h('div', { class: 'spinner' }), h('p', {}, 'TabDesk sieht nach, ob das Projekt auf deinem Tablet läuft und was es braucht. Dafür lädt es nur ein paar kleine Dateien. Installiert oder gestartet wird noch nichts.'), cancel));
     try {
       job = await api.post('programs/inspect', body_);
       plan = await api.waitForJob(job);
@@ -98,10 +98,11 @@ export function openStore(url = '') {
     const starts = h('div', { class: 'radio-list', role: 'radiogroup', 'aria-label': 'Startbefehl' }, plan.starts.map((s, i) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: `start-${plan.plan}`, checked: i === 0, onchange: () => { start = i; } }), h('code', {}, s.label))));
     if (plan.starts.length > 4) [...starts.children].slice(4).forEach((n) => { n.hidden = true; });
     const more = plan.starts.length > 4 ? h('button', { type: 'button', class: 'button small', onclick: () => { [...starts.children].forEach((n) => { n.hidden = false; }); more.remove(); } }, 'Alle zeigen') : null;
-    const apt = new Set(plan.apt.map((a) => a.name));
+    const apt = new Set(plan.apt.filter((a) => a.on).map((a) => a.name));
+    const ready = ['binary', 'apt'].includes(plan.kind);
     const pack = (p) => h('li', { class: p.state }, h('strong', {}, p.name), h('span', {}, [p.version || p.spec, p.size ? fmt.size(p.size) : '', p.note].filter(Boolean).join(' · ')));
-    const list = plan.packages.length ? h('details', { open: plan.packages.length <= 6 || plan.packages.some((p) => p.state !== 'ok') }, h('summary', {}, plan.kind === 'binary' ? 'Fertiges Programm' : fmt.count(plan.packages.length, 'Zusatzpaket', 'Zusatzpakete')), h('ul', { class: 'packs' }, plan.packages.map(pack))) : null;
-    const aptList = plan.apt.length ? h('details', { open: true }, h('summary', {}, 'Debian-Pakete'), plan.apt.map((a) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => (e.target.checked ? apt.add(a.name) : apt.delete(a.name)) }), h('span', {}, h('code', {}, a.name), ` ${a.why}`)))) : null;
+    const list = plan.packages.length ? h('details', { open: plan.packages.length <= 6 || plan.packages.some((p) => p.state !== 'ok') }, h('summary', {}, ready ? 'Fertiges Programm' : fmt.count(plan.packages.length, 'Zusatzpaket', 'Zusatzpakete')), h('ul', { class: 'packs' }, plan.packages.map(pack))) : null;
+    const aptList = plan.apt.length ? h('details', { open: true }, h('summary', {}, 'Debian-Pakete'), plan.apt.map((a) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: a.on, onchange: (e) => (e.target.checked ? apt.add(a.name) : apt.delete(a.name)) }), h('span', {}, h('code', {}, a.name), ` ${a.why}`)))) : null;
     const install = act(plan.blockers.length ? 'Trotzdem versuchen' : plan.update ? 'Aktualisieren' : 'Installieren', async () => {
       install.disabled = true;
       try {
@@ -115,7 +116,7 @@ export function openStore(url = '') {
       plan.notes.length ? h('div', { class: 'callout' }, icon('info'), h('div', {}, plan.notes.map((n) => h('p', {}, n)))) : null,
       plan.update ? null : h('label', { class: 'form-row' }, h('strong', {}, 'Name'), name),
       h('div', { class: 'form-row' }, h('strong', {}, 'Startbefehl'), plan.starts.length > 1 ? h('span', { class: 'quiet' }, 'TabDesk schlägt den ersten vor. Du kannst das später ändern.') : null, starts, more),
-      h('div', { class: 'form-row' }, h('strong', {}, 'Das wird installiert'), h('span', { class: 'quiet' }, `${KIND[plan.kind]}, ${fmt.size(plan.size)}${plan.kind === 'binary' ? '' : ` Quelltext von GitHub, Stand ${plan.commit.slice(0, 7)}`}.`), list, aptList),
+      h('div', { class: 'form-row' }, h('strong', {}, 'Das wird installiert'), h('span', { class: 'quiet' }, `${KIND[plan.kind]}${ready ? '' : `, ${fmt.count(plan.files, 'Datei', 'Dateien')} von GitHub, Stand ${plan.commit.slice(0, 7)}`}.`), plan.tools.map((t) => h('p', { class: 'quiet' }, `Dazu: ${t}`)), list, aptList),
       h('div', { class: 'callout warn' }, icon('warn'), h('div', {}, h('strong', {}, 'Vertraust du diesem Programm?'), h('p', {}, 'proot ist keine Sandbox. Ein bösartiges Programm könnte auf alles zugreifen, was Termux darf, auch auf deine Fotos und Dateien. Das gilt schon beim Installieren.'))),
       h('div', { class: 'plan-foot' }, back, install)].filter(Boolean));
     body.scrollTop = 0;
@@ -251,7 +252,7 @@ export async function openProgram(id, prefill = null) {
       h('div', { class: 'form-row' }, h('strong', {}, 'Startbefehl'), command, starts),
       h('label', { class: 'form-row' }, h('strong', {}, 'Programm arbeitet im'), cwd),
       h('label', { class: 'check' }, gui, 'Das Programm hat ein eigenes Fenster'),
-      h('div', { class: 'form-row' }, h('strong', {}, 'Formular'), h('span', { class: 'quiet' }, 'Jedes Feld wird beim Starten an das Programm übergeben.'), list,
+      h('div', { class: 'form-row' }, h('strong', {}, 'Formular'), h('span', { class: 'quiet' }, 'Jedes Feld wird beim Starten an das Programm übergeben. Bei „Option“ steht, wie: --name für eine Option, API_KEY (groß geschrieben) für eine Umgebungsvariable.'), list,
         h('div', { class: 'program-tools' }, act('Feld hinzufügen', () => { fields.push({ label: '', type: 'file', flag: '', choices: [], accept: [], required: false }); paint(); list.lastChild.querySelector('input').focus(); }, { name: 'plus' }), detect)),
       h('div', { class: 'plan-foot' }, act('Abbrechen', main), act('Speichern', async () => {
         const changes = { name: name.value, cwd: cwd.value, gui: gui.checked };

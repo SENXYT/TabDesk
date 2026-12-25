@@ -23,12 +23,13 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-from . import analyze, forms, procs, web
+from . import analyze, diagnose, forms, procs, web
 from .config import write_private
 from .errors import UserError
 from .files import FileStore, clean_name, safe_name
 from .platforms import Platform
-from .runner import Run, Runner, Step, Stopped, strip_ansi
+from .runner import CommandFailed, Run, Runner, Step, Stopped, strip_ansi
+from .toolchains import DIR as TOOLS, Toolchains
 
 log = logging.getLogger("tabdesk")
 
@@ -36,6 +37,18 @@ FIELD_TYPES = ("file", "files", "folder", "save", "text", "number", "choice", "s
 CACHE_DIRS = {".git", "node_modules", "__pycache__", "build", "dist", ".cache", ".pytest_cache", ".mypy_cache"}
 APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "LC_ALL": "C.UTF-8"}
 MAX_SAVE = 2 * 1024**3
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+class _Cancel:
+    """Lässt Git abbrechen, wenn der Nutzer die Installation stoppt."""
+
+    def __init__(self, run: Run):
+        self.run = run
+
+    def advance(self, amount: int) -> None:
+        if self.run.stopping:
+            raise Stopped
 
 
 def parse_repo(text: object) -> tuple[str, str, str]:
@@ -128,6 +141,15 @@ class Programs:
                 folder.rmdir()  # klappt nur, wenn er leer ist
             except OSError:
                 pass
+        self._trim_tools()
+
+    def _trim_tools(self) -> None:
+        with self.lock:
+            if not any(r.kind == "install" for r in self.runner.active()):
+                self._tools().trim({t for p in self.list() for t in p.get("tools", [])})
+
+    def _tools(self, download=None) -> Toolchains:
+        return Toolchains(self._host(TOOLS), self.platform.arch(), download)
 
     # --- Prüfen --------------------------------------------------------------------------------------
 
@@ -165,6 +187,15 @@ class Programs:
             raise UserError("GitHub ist nicht erreichbar.", "Prüfe die Internetverbindung und versuche es noch einmal.")
         return out
 
+    def _select(self, code: Path, names: list[str], job) -> None:
+        """Lädt nur diese Dateien, alle in einem Rutsch. „git checkout -- Datei …“ würde jede einzeln holen."""
+        lines = ["/" + re.sub(r"([\\*?\[\]! ])", r"\\\1", n) for n in names if "\n" not in n]
+        (code / ".git/info").mkdir(exist_ok=True)
+        (code / ".git/info/sparse-checkout").write_text("\n".join(lines or ["/gibt es nicht"]) + "\n", "utf-8", "replace")
+        self._git("-C", str(code), "config", "core.sparseCheckout", "true")
+        self._git("-C", str(code), "config", "core.sparseCheckoutCone", "false")
+        self._git("-C", str(code), "read-tree", "-mu", "HEAD", job=job)
+
     def _tag_version(self, remote: str, code: Path, job) -> None:
         """Manche Projekte lesen ihre Versionsnummer aus Git-Tags. Die fehlen, weil nur der neueste Stand geladen wird."""
         text = "".join((code / n).read_text("utf-8", "replace") for n in ("pyproject.toml", "setup.py", "setup.cfg") if (code / n).is_file() and not (code / n).is_symlink())
@@ -199,7 +230,7 @@ class Programs:
         remote = f"{self.github}/{owner}/{name}"
         if update:
             head = self._git("ls-remote", "--", remote, f"refs/heads/{branch}" if branch else "HEAD", job=job).split()
-            if head and head[0] == update["commit"] and update["kind"] != "binary":
+            if head and head[0] == update["commit"] and update["kind"] not in ("binary", "apt"):
                 return {"current": True}
         version = f"v-{secrets.token_hex(4)}"
         folder = self._host(pid, version)
@@ -209,16 +240,20 @@ class Programs:
             self.plans[plan_id] = {"id": pid, "version": version}
         folder.mkdir(parents=True)
         try:
-            self._git("clone", "--quiet", "--depth", "1", "--no-tags", "--single-branch", *([f"--branch={branch}"] if branch else []), "--", remote, str(folder / "code"), job=job)
+            self._git("clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout", "--no-tags", "--single-branch", *([f"--branch={branch}"] if branch else []), "--", remote, str(folder / "code"), job=job)
             commit = self._git("-C", str(folder / "code"), "rev-parse", "HEAD").strip()
+            # Erst nur Inhaltsverzeichnis und die paar Dateien, die für die Prüfung nötig sind.
+            names = [n for n in self._git("-C", str(folder / "code"), "ls-tree", "-r", "-z", "--name-only", "HEAD", job=job).split("\0") if n]
+            self._select(folder / "code", analyze.wanted_files(names), job)
             self._tag_version(remote, folder / "code", job)
             about = self.fetch(f"https://api.github.com/repos/{owner}/{name}")
             about = about if isinstance(about, dict) else {}
             release = self.fetch(f"https://api.github.com/repos/{owner}/{name}/releases/latest")
             job.advance(0)
+            apt_names = self._apt_names()
             plan = analyze.analyze(folder / "code", name, fetch=self.fetch, python=self.platform.guest_python(), arch=self.platform.arch(), release=release,
-                                   peek=self.peek, apt_names=self._apt_names())
-            if update and plan["kind"] == "binary" and plan["install"].get("tag") == update.get("tag"):
+                                   peek=self.peek, apt_names=apt_names, names=names, debian=self._debian_package(owner, name, about.get("homepage"), apt_names))
+            if update and plan["kind"] in ("binary", "apt") and plan["install"].get("tag") == update.get("tag"):
                 self.discard(plan_id)
                 return {"current": True}
             job.advance(0)
@@ -227,7 +262,7 @@ class Programs:
             raise
         plan.update(id=pid, version=version, owner=owner, repo=name, branch=branch, commit=commit, name=update["name"] if update else name, plan=plan_id,
                     source=f"https://github.com/{owner}/{name}", about=str(about.get("description") or "")[:300], stars=about.get("stargazers_count"),
-                    archived=bool(about.get("archived")), update=bool(update), size=self.store.size_of(folder / "code"))
+                    archived=bool(about.get("archived")), update=bool(update), files=len(names), added=update.get("added", []) if update else [])
         if plan["archived"]:
             plan["notes"].append("Das Projekt wird nicht mehr weiterentwickelt.")
         if not plan["kind"]:
@@ -270,16 +305,25 @@ class Programs:
 
     def _steps(self, plan: dict) -> list[Step]:
         code, venv = self._guest(plan["id"], plan["version"], "code"), self._guest(plan["id"], plan["version"], "venv")
-        how = plan["install"]
+        how, kind = plan["install"], plan["kind"]
         steps = []
+        if kind not in ("binary", "apt"):
+            steps.append(Step("Quelltext von GitHub laden", lambda run: self._load_source(plan, run)))
         apt = [a for a in plan["apt_chosen"] if not self._apt_installed(a)]
+        if kind == "apt" and how.get("package"):
+            plan["apt_before"] = self._apt_installed(how["package"])
+            apt.append(how["package"])
+        if apt or kind == "apt":
+            steps.append(Step("Debian-Paketliste laden", self._debian(["apt-get", "update"], "/", APT_ENV)))
         if apt:
-            steps += [Step("Debian-Paketliste laden", self._debian(["apt-get", "update"], "/", APT_ENV)),
-                      Step("Debian-Pakete installieren", self._debian(["apt-get", "install", "-y", "--no-install-recommends", *apt], "/", APT_ENV))]
+            steps += [Step("Debian-Pakete installieren", self._debian(["apt-get", "install", "-y", "--no-install-recommends", *apt], "/", APT_ENV))]
         if plan["kind"] == "python":
-            pip = [f"{venv}/bin/python", "-m", "pip", "install", "--no-cache-dir", "--disable-pip-version-check", "--progress-bar", "off"]
+            pip = self._pip(venv)
             site = ["--system-site-packages"] if "python3-tk" in plan["apt_chosen"] else []
-            steps.append(Step("Python-Umgebung anlegen", self._debian(["python3", "-m", "venv", *site, venv], code)))
+            if how.get("python"):
+                steps += self._python_steps(plan, how["python"], venv, code)
+            else:
+                steps.append(Step("Python-Umgebung anlegen", self._debian(["python3", "-m", "venv", *site, venv], code)))
             if how["requirements"]:
                 steps.append(Step("Python-Pakete installieren", self._debian([*pip, "-r", how["requirements"]], code)))
             if how["names"]:
@@ -287,15 +331,121 @@ class Programs:
             if how["package"]:
                 steps.append(Step("Programm einrichten", self._debian([*pip, "--", f".[{','.join(how['extras'])}]" if how.get("extras") else "."], code)))
         elif plan["kind"] == "node":
-            env = {"npm_config_update_notifier": "false", "npm_config_fund": "false"}
-            omit = [] if how["build"] else ["--omit=dev"]
-            steps.append(Step("Zusatzpakete installieren", self._debian(["npm", "ci" if how["lock"] else "install", "--no-audit", *omit], code, env)))
-            if how["build"]:
-                steps.append(Step("Programm bauen", self._debian(["npm", "run", "build"], code, env)))
-        elif plan["kind"] == "binary":
+            steps += self._node_steps(plan, venv, code)
+        elif kind == "go":
+            steps += self._go_steps(plan, venv, code)
+        elif kind == "rust":
+            steps += self._rust_steps(plan, venv, code)
+        elif kind == "apt":
+            if how.get("url"):
+                steps += [Step("Debian-Paket laden", lambda run: self._load_deb(plan, run)),
+                          Step("Debian-Paket installieren", self._debian(["apt-get", "install", "-y", "--no-install-recommends", f"{code}/paket.deb"], "/", APT_ENV))]
+            steps.append(Step("Programm suchen", lambda run: self._find_apt_program(plan, run)))
+        elif kind == "binary":
             steps.append(Step("Fertiges Programm laden", lambda run: self._load_binary(plan, run)))
+        for extra in plan.get("added", []):
+            if extra["kind"] == "pip" and kind == "python":
+                steps.append(Step("Nachinstalliertes Paket", self._debian([*self._pip(venv), "--", extra["name"]], code)))
         steps.append(Step("Abschließen", lambda run: self._manifest(plan)))
         return steps
+
+    @staticmethod
+    def _pip(venv: str) -> list[str]:
+        return [f"{venv}/bin/python", "-m", "pip", "install", "--no-cache-dir", "--disable-pip-version-check", "--progress-bar", "off"]
+
+    def _late(self, title: str, build) -> Step:
+        """Schritt, dessen Befehl erst feststeht, wenn die Schritte davor fertig sind."""
+        def action(run: Run) -> None:
+            argv, cwd, env = build(run)
+            code = self.runner.execute(run, self._debian(argv, cwd, env))
+            if code:
+                raise CommandFailed(code)
+        return Step(title, action)
+
+    def _load_source(self, plan: dict, run: Run) -> None:
+        code = self._host(plan["id"], plan["version"], "code")
+        self.store.need_space(500 * 1024 * 1024)
+        self._git("-C", str(code), "sparse-checkout", "disable", job=_Cancel(run))
+        self._git("-C", str(code), "reset", "--quiet", "--hard", "HEAD", job=_Cancel(run))
+        self.runner.write(run, f"{sum(1 for _ in self._walk(code))} Dateien geladen\r\n".encode())
+
+    def _downloader(self, run: Run):
+        return lambda url, target: self._load_file(run, url, target)
+
+    def _use_tool(self, plan: dict, name: str) -> None:
+        plan["tools_used"] = sorted({*plan.get("tools_used", []), name.split("/")[0]})
+
+    def _python_steps(self, plan: dict, version: str, venv: str, code: str) -> list[Step]:
+        """Andere Python-Version als in Debian, geladen mit uv."""
+        uv, target = self._guest(TOOLS, "uv"), self._guest(TOOLS, f"python-{version}")
+        env = {"UV_PYTHON_INSTALL_DIR": target, "UV_LINK_MODE": "copy", "UV_NO_CACHE": "1", "UV_PYTHON_PREFERENCE": "only-managed", "UV_NO_CONFIG": "1"}
+        self._use_tool(plan, "uv")
+        self._use_tool(plan, f"python-{version}")
+        return [Step(f"Python {version} vorbereiten", self._debian(["python3", "-m", "venv", uv], "/")),
+                Step(f"Python {version} vorbereiten", self._debian([*self._pip(uv), "--upgrade", "uv"], "/")),
+                Step(f"Python {version} laden", self._debian([f"{uv}/bin/uv", "python", "install", "--no-bin", version], "/", env)),
+                Step("Python-Umgebung anlegen", self._debian([f"{uv}/bin/uv", "venv", "--seed", "--python", version, venv], code, env))]
+
+    def _node_steps(self, plan: dict, venv: str, code: str) -> list[Step]:
+        how, tool = plan["install"], plan["install"]["manager"]
+        env = {"npm_config_update_notifier": "false", "npm_config_fund": "false", "npm_config_cache": f"{venv}/zwischenlager", "COREPACK_ENABLE_STRICT": "0", "NEXT_TELEMETRY_DISABLED": "1"}
+
+        def node(run: Run) -> None:
+            plan["path"] = self._tools(self._downloader(run)).node(how["node"])
+            self._use_tool(plan, plan["path"])
+
+        def call(program: str, *args: str):
+            def build(run: Run):
+                folder = self._guest(TOOLS, plan["path"])
+                full = f"{folder}/{program}" if program in ("node", "npm") else f"{venv}/bin/{program}"
+                return [full, *args], code, {**env, "PATH": f"{venv}/bin:{folder}:{SYSTEM_PATH}"}
+            return build
+
+        steps = [Step("Node.js laden", node)]
+        if tool != "npm":
+            version = how["manager_version"]
+            package = "@yarnpkg/cli-dist" if tool == "yarn" and version and int(version.split(".")[0]) > 1 else tool
+            steps.append(self._late(f"{tool} einrichten", call("npm", "install", "--global", "--no-audit", "--prefix", venv, f"{package}@{version}" if version else package)))
+        install = {"npm": ["ci" if how["lock"] else "install", "--no-audit", *([] if how["dev"] else ["--omit=dev"])],
+                   "pnpm": ["install", "--store-dir", f"{venv}/zwischenlager/pnpm", "--package-import-method", "copy"]}.get(tool, ["install"])
+        steps.append(self._late("Zusatzpakete installieren", call(tool, *install)))
+        if how["build"]:
+            steps.append(self._late("Programm bauen", call(tool, "run", "build")))
+        steps.append(Step("Aufräumen", self._debian(["rm", "-rf", "--", f"{venv}/zwischenlager"], "/")))
+        return steps
+
+    def _go_steps(self, plan: dict, venv: str, code: str) -> list[Step]:
+        how = plan["install"]
+
+        def go(run: Run) -> None:
+            plan["go"] = self._tools(self._downloader(run)).go(how["go"])
+            self._use_tool(plan, plan["go"])
+
+        def build(name: str, target: str):
+            env = {"GOPATH": f"{venv}/bau/pfad", "GOCACHE": f"{venv}/bau/lager", "GOTMPDIR": "/tmp", "GOFLAGS": "-modcacherw -buildvcs=false", "GOTOOLCHAIN": "local", "GOTELEMETRY": "off", "CGO_ENABLED": "1" if how["cgo"] else "0"}
+            return lambda run: ([f"{self._guest(TOOLS, plan['go'])}/go", "build", "-v", "-trimpath", "-ldflags=-s -w", "-o", f"{venv}/bin/{name}", target], code, env)
+
+        chosen = plan["starts"][plan["start"]]["label"]
+        plan["starts"], plan["start"] = [plan["starts"][plan["start"]]], 0  # nur das Gewählte bauen
+        return [Step("Go laden", go), self._late("Programm bauen", build(chosen, how["targets"][chosen])), Step("Aufräumen", self._debian(["rm", "-rf", "--", f"{venv}/bau"], "/"))]
+
+    def _rust_steps(self, plan: dict, venv: str, code: str) -> list[Step]:
+        how, base = plan["install"], self._guest(TOOLS, "rust")
+        env = {"RUSTUP_HOME": f"{base}/rustup", "CARGO_HOME": f"{base}/cargo", "RUSTUP_INIT_SKIP_PATH_CHECK": "yes", "CARGO_BUILD_JOBS": str(min(4, os.cpu_count() or 1)),
+               "CARGO_NET_GIT_FETCH_WITH_CLI": "true", "CARGO_TARGET_DIR": f"{venv}/bau", "PATH": f"{base}/cargo/bin:{SYSTEM_PATH}"}
+
+        def rustup(run: Run) -> None:
+            self.store.need_space(3 * 1024**3)
+            self._tools(self._downloader(run)).rustup()
+            for name in ("rust", "rustup"):
+                self._use_tool(plan, name)
+
+        chosen = plan["starts"][plan["start"]]["label"]
+        plan["starts"], plan["start"] = [plan["starts"][plan["start"]]], 0
+        return [Step("Rust laden", rustup),
+                Step("Rust einrichten", self._debian([self._guest(TOOLS, "rustup", "rustup-init"), "-y", "--no-modify-path", "--profile", "minimal"], "/", env)),
+                Step("Programm bauen", self._debian([f"{base}/cargo/bin/cargo", "install", "--path", how["folder"], "--bin", chosen, "--root", venv, *(["--locked"] if how["locked"] else [])], code, env)),
+                Step("Aufräumen", self._debian(["rm", "-rf", "--", f"{venv}/bau", f"{base}/cargo/registry"], "/"))]
 
     def _apt_names(self) -> set[str] | None:
         """Alle Pakete, die Debian kennt. None, wenn die Liste fehlt."""
@@ -309,12 +459,62 @@ class Programs:
         info = rootfs / "var/lib/dpkg/info" if rootfs else None
         return bool(info and info.is_dir() and ((info / f"{name}.list").exists() or any(info.glob(f"{name}:*.list"))))
 
+    def _debian_package(self, owner: str, repo: str, homepage: object, names: set[str] | None) -> dict | None:
+        """Gleichnamiges Debian-Paket, aber nur wenn es nachweislich dasselbe Projekt ist."""
+        name = repo.lower()
+        if not names or name not in names or not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", name):
+            return None
+        try:
+            text = self.platform.run_debian(["apt-cache", "show", "--no-all-versions", name], timeout=60, cwd="/").stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        info = dict(re.findall(r"^(Homepage|Version|Size): (\S+)$", text, re.M))
+
+        def plain(url: object) -> str:
+            return re.sub(r"^https?://(www\.)?|(\.git)?/*$", "", str(url or "").lower())
+
+        if not info.get("Version") or plain(info.get("Homepage")) not in {f"github.com/{owner}/{repo}".lower(), plain(homepage)} - {""}:
+            return None
+        return {"name": name, "version": info["Version"], "size": int(info["Size"]) if info.get("Size", "").isdigit() else None}
+
+    def _load_deb(self, plan: dict, run: Run) -> None:
+        code = self._host(plan["id"], plan["version"], "code")
+        shutil.rmtree(code)
+        code.mkdir()
+        self._load_file(run, plan["install"]["url"], code / "paket.deb", plan["install"]["digest"])
+        guest = self._guest(plan["id"], plan["version"], "code", "paket.deb")
+        name = self.platform.run_debian(["dpkg-deb", "-f", guest, "Package"], cwd="/").stdout.strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", name):
+            raise UserError("Das Debian-Paket ist beschädigt.", "Versuche es noch einmal.")
+        plan["install"]["package"] = name
+        plan["apt_before"] = self._apt_installed(name)
+
+    def _find_apt_program(self, plan: dict, run: Run) -> None:
+        """Sucht den Befehl, den das Debian-Paket mitbringt. Das Projekt von GitHub wird nicht gebraucht."""
+        code = self._host(plan["id"], plan["version"], "code")
+        shutil.rmtree(code)
+        code.mkdir()
+        listing = self.platform.run_debian(["dpkg", "-L", plan["install"]["package"]], cwd="/").stdout
+        found = re.findall(r"^(/(?:usr/(?:local/)?)?(?:s?bin|games)/[\w.+-]+)$", listing, re.M)
+        if not found:
+            raise UserError("In dem Debian-Paket ist kein Programm zum Starten.", "Vielleicht ist es nur eine Bibliothek.")
+        repo = plan["repo"].lower()
+        plan["binary"] = min(found, key=lambda p: (Path(p).name.lower() != repo, repo not in p.lower(), len(p)))
+        self.runner.write(run, f"Programm gefunden: {plan['binary']}\r\n".encode())
+
     def _load_binary(self, plan: dict, run: Run) -> None:
         how, arch = plan["install"], self.platform.arch()
         code = self._host(plan["id"], plan["version"]) / "code"
         shutil.rmtree(code)
         code.mkdir()
         file = code / safe_name(how["name"])
+        self._load_file(run, how["url"], file, how["digest"])
+        if file.suffix.lower() == ".jar":
+            plan["binary"] = file.name
+            return
+        self._unpack_binary(plan, run, code, file, arch)
+
+    def _load_file(self, run: Run, url: str, file: Path, expected: str = "") -> None:
         digest, last = hashlib.sha256(), 0.0
         done = 0
 
@@ -327,13 +527,16 @@ class Programs:
                 last = time.monotonic()
                 self.runner.write(run, f"\r{done / 1024**2:.1f} MB geladen".encode())
 
-        with web.open_url(how["url"]) as response, open(file, "xb") as writer:
+        with web.open_url(url) as response, open(file, "xb") as writer:
             web.copy(response, writer, progress, self.store.need_space)
         with open(file, "rb") as handle:
             while chunk := handle.read(1024 * 1024):
                 digest.update(chunk)
-        if how["digest"].startswith("sha256:") and how["digest"][7:] != digest.hexdigest():
+        self.runner.write(run, f"\r{done / 1024**2:.1f} MB geladen\r\n".encode())
+        if expected.startswith("sha256:") and expected[7:] != digest.hexdigest():
             raise UserError("Die geladene Datei ist beschädigt oder verändert.", "Versuche es noch einmal. Passiert es wieder, installiere das Programm nicht.")
+
+    def _unpack_binary(self, plan: dict, run: Run, code: Path, file: Path, arch: str) -> None:
         try:
             if tarfile.is_tarfile(file):
                 with tarfile.open(file) as archive:
@@ -353,6 +556,9 @@ class Programs:
         best = min(fitting, key=lambda p: (p.name.lower() != plan["repo"].lower(), plan["repo"].lower() not in p.name.lower(), len(p.name), -p.stat().st_size))
         best.chmod(best.stat().st_mode | 0o755)
         plan["binary"] = best.relative_to(code).as_posix()
+        # Server bringen Ordner mit Vorlagen oder Webseiten mit und erwarten, daneben gestartet zu werden.
+        docs = r"(?i)(doc|docs|man|man1|complet\w*|autocomplete|licen[cs]es?|share|contrib|examples?)"
+        plan["beside"] = any(p.is_dir() and not re.fullmatch(docs, p.name) for p in best.parent.iterdir()) and best.parent.name != "bin"
         self.runner.write(run, f"\r\nProgramm gefunden: {plan['binary']}\r\n".encode())
 
     def _walk(self, code: Path):
@@ -372,6 +578,11 @@ class Programs:
 
     def _finish(self, plan: dict, plan_id: str, run: Run) -> None:
         ok = run.extra["ok"] and not run.stopping
+        if not ok and not run.stopping:
+            self._advise(run, fixable=False)
+        for start in plan["starts"]:
+            if start["cwd"] == "auto":
+                start["cwd"] = "code" if plan.get("beside") else "results"
         with self.lock:
             self.plans.pop(plan_id, None)
             old = None
@@ -385,8 +596,11 @@ class Programs:
                     "id": plan["id"], "name": plan["name"], "owner": plan["owner"], "repo": plan["repo"], "branch": plan["branch"], "commit": plan["commit"], "tag": plan["install"].get("tag", ""),
                     "source": plan["source"], "about": plan["about"], "kind": plan["kind"], "gui": plan["gui"], "version": plan["version"], "binary": plan.get("binary", ""), "installed": time.time(),
                     "starts": plan["starts"], "argv": chosen["argv"], "cwd": chosen["cwd"], "fields": chosen["fields"], "custom": False, "values": {}, "extra": "",
+                    "tools": plan.get("tools_used", []), "path": plan.get("path", ""), "added": plan.get("added", []),
+                    "apt_package": plan["install"].get("package", "") if plan["kind"] == "apt" and not plan.get("apt_before") else "",
                 }
                 if old:
+                    program["apt_package"] = old.get("apt_package", "") or program["apt_package"] if old["kind"] != "apt" else old.get("apt_package", "")
                     program.update(values=old["values"], extra=old["extra"], installed=old["installed"], updated=time.time())
                     if old["custom"] or old["argv"] == chosen["argv"] and not chosen["fields"]:
                         program.update(argv=old["argv"], cwd=old["cwd"], fields=old["fields"], custom=old["custom"], gui=old["gui"])
@@ -483,8 +697,8 @@ class Programs:
             flag = flag.strip() if isinstance(flag, str) and flag.strip() else None
             if not label:
                 raise UserError("Ein Feld hat keinen Namen.", "Gib jedem Feld einen Namen.")
-            if flag and not re.fullmatch(r"-{1,2}[\w][\w.-]*", flag):
-                raise UserError(f"„{flag}“ ist keine gültige Option.", "Optionen sehen so aus: --name oder -n")
+            if flag and not re.fullmatch(r"-{1,2}[\w][\w.-]*", flag) and (not forms.ENV_NAME.fullmatch(flag) or forms.ENV_TABOO.fullmatch(flag)):
+                raise UserError(f"„{flag}“ ist keine gültige Option.", "Optionen sehen so aus: --name oder -n. Umgebungsvariablen schreibst du groß: API_KEY")
             if field.get("type") not in FIELD_TYPES or (field["type"] == "switch" and not flag):
                 raise UserError(f"Das Feld „{label}“ ist unvollständig.", "Ein Schalter braucht eine Option wie --schnell.")
             choices = [str(c)[:200] for c in field.get("choices") or []][:200] if isinstance(field.get("choices"), list) else []
@@ -520,17 +734,22 @@ class Programs:
 
     def _command(self, program: dict, args: list[str]) -> tuple[list[str], str, dict[str, str]]:
         places = {"{venv}": self._guest(program["id"], program["version"], "venv"), "{code}": self._guest(program["id"], program["version"], "code")}
-        places["{binary}"] = f"{places['{code}']}/{program['binary']}"
+        places["{binary}"] = program["binary"] if program["binary"].startswith("/") else f"{places['{code}']}/{program['binary']}"
         argv = []
         for part in program["argv"]:
             for key, value in places.items():
                 if part.startswith(key):
                     part = value + part[len(key):]
             argv.append(part)
-        cwd = places["{code}"] if program["cwd"] == "code" else f"{self.platform.guest_files}/Ergebnisse"
+        cwd = (os.path.dirname(places["{binary}"]) if program["kind"] == "binary" else places["{code}"]) if program["cwd"] == "code" else f"{self.platform.guest_files}/Ergebnisse"
         env = {}
         if program["kind"] == "python":
-            env = {"VIRTUAL_ENV": places["{venv}"], "PATH": f"{places['{venv}']}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+            env = {"VIRTUAL_ENV": places["{venv}"], "PATH": f"{places['{venv}']}/bin:{SYSTEM_PATH}"}
+        elif program["kind"] == "node" and program.get("path"):
+            tools = self._guest(TOOLS, program["path"])
+            env = {"PATH": f"{places['{venv}']}/bin:{tools}:{SYSTEM_PATH}"}
+            if argv[0] in ("node", "npm", "npx"):
+                argv[0] = f"{tools}/{argv[0]}"
         return [*argv, *args], cwd, env
 
     def _guest_file(self, vpath: object, folder: bool) -> str:
@@ -539,8 +758,24 @@ class Programs:
             raise UserError(f"„{path.name}“ ist {'kein Ordner' if folder else 'ein Ordner'}.", "Wähle noch einmal aus.")
         return (self.platform.guest_files + self.store.virtual(path)).rstrip("/")
 
+    def settings(self, program: dict, values: dict) -> dict[str, str]:
+        """Felder, deren Option wie API_KEY heißt, werden Umgebungsvariablen."""
+        result = {}
+        for field in (f for f in program["fields"] if _is_env(f)):
+            value = values.get(field["id"])
+            if field["type"] == "switch":
+                text = "1" if value is True else ""
+            else:
+                parts = self.arguments({**program, "fields": [{**field, "flag": None, "command": None, "multiple": None}]}, {field["id"]: value}, "")
+                text = parts[-1] if parts else ""
+            if text:
+                result[field["flag"]] = text
+        return result
+
     def arguments(self, program: dict, values: dict, extra: str) -> list[str]:
         """Macht aus dem ausgefüllten Formular eine Argumentliste. Nie ein Shell-Text."""
+        program = {**program, "fields": [f for f in program["fields"] if not _is_env(f)]}
+
         def missing(field: dict) -> UserError:
             return UserError(f"„{field['label']}“ fehlt noch.", "Fülle das Feld aus und starte dann noch einmal.", 400, "missing", field=field["id"])
 
@@ -612,14 +847,14 @@ class Programs:
         extra = extra if isinstance(extra, str) else ""
         if program["gui"]:
             raise UserError(f"„{program['name']}“ hat ein eigenes Fenster.", "Solche Programme startet TabDesk ab Phase 3. Stimmt das nicht, schalte unter „Anpassen“ den Punkt „Eigenes Fenster“ aus.", 409, "gui")
-        args = self.arguments(program, values, extra)
+        args, settings = self.arguments(program, values, extra), self.settings(program, values)
         with self.lock:
             program = self.get(pid)
             program.update(values=values, extra=extra, used=time.time())
             self._save(program)
-        return self._launch(pid, args)
+        return self._launch(pid, args, settings)
 
-    def _launch(self, pid: str, args: list[str]) -> Run:
+    def _launch(self, pid: str, args: list[str], settings: dict[str, str]) -> Run:
         program = self.get(pid)
         if any(r.kind == "install" for r in self.runner.active(pid)):
             raise UserError(f"„{program['name']}“ wird gerade aktualisiert.", "Warte, bis das fertig ist.", 409, "running")
@@ -627,6 +862,7 @@ class Programs:
             raise UserError(f"Die Dateien von „{program['name']}“ fehlen.", "Deinstalliere das Programm und installiere es neu.", 409, "broken")
         (self.store.root / "Ergebnisse").mkdir(exist_ok=True)
         argv, cwd, env = self._command(program, args)
+        env = {**settings, **env}
         before: dict = {}
         code = self._host(pid, program["version"], "code")
 
@@ -639,9 +875,44 @@ class Programs:
             except OSError:
                 run.new_files = []
             run.extra["files"] = len(run.new_files)
+            if not run.extra["ok"] and not run.stopping:
+                self._advise(run, python=program["kind"] == "python")
 
         return self.runner.start(Run(program["name"], "program", [Step("Start", self._debian(argv, cwd, env))], program=pid,
-                                     again=lambda: self._launch(pid, args), on_start=on_start, on_end=on_end))
+                                     again=lambda: self._launch(pid, args, settings), on_start=on_start, on_end=on_end))
+
+    def _advise(self, run: Run, fixable: bool = True, python: bool = False) -> None:
+        advice = diagnose.explain(bytes(run.data), run.code)
+        if advice:
+            fix = advice.get("fix")
+            if fix and (not fixable or (fix["kind"] == "pip" and not python)):
+                advice.pop("fix")
+            run.extra["advice"] = advice
+
+    def fix(self, run_id: str) -> Run:
+        """Installiert, was in der Fehlermeldung gefehlt hat. Was das ist, legt nur TabDesk fest."""
+        run = self.runner.get(run_id)
+        fix = run.extra.get("advice", {}).get("fix")
+        if not fix or not run.program:
+            raise UserError("Hier gibt es nichts nachzuinstallieren.")
+        program = self.get(run.program)
+        if self.runner.active(program["id"]):
+            raise UserError(f"„{program['name']}“ läuft gerade.", "Stoppe das Programm zuerst.", 409, "running")
+        if fix["kind"] == "pip":
+            steps = [Step(f"{fix['name']} installieren", self._debian([*self._pip(self._guest(program["id"], program["version"], "venv")), "--", fix["name"]], "/"))]
+        else:
+            steps = [Step("Debian-Paketliste laden", self._debian(["apt-get", "update"], "/", APT_ENV)),
+                     Step(f"{fix['name']} installieren", self._debian(["apt-get", "install", "-y", "--no-install-recommends", fix["name"]], "/", APT_ENV))]
+
+        def on_end(done: Run) -> None:
+            if done.extra["ok"]:
+                with self.lock:
+                    current = self.get(program["id"])
+                    current["added"] = [*[a for a in current.get("added", []) if a != fix], fix]
+                    self._save(current)
+                done.extra["installed"] = program["id"]
+
+        return self.runner.start(Run(f"{program['name']} ergänzen", "install", steps, program=program["id"], on_end=on_end))
 
     def terminal(self) -> Run:
         self._host()
@@ -662,6 +933,13 @@ class Programs:
         with self.lock:
             (self.dir / f"{program['id']}.json").unlink(missing_ok=True)
         self._remove_dir(program["id"])
+        package = program.get("apt_package")
+        if package and package not in {p.get("apt_package") for p in self.list()}:
+            try:
+                self.platform.run_debian(["apt-get", "remove", "-y", package], timeout=600, cwd="/", env=APT_ENV)
+            except (OSError, subprocess.TimeoutExpired):
+                log.error("Debian-Paket %s ließ sich nicht entfernen", package)
+        self._trim_tools()
         return {"saved": saved}
 
     def suitable(self, name: str) -> list[dict]:
@@ -674,6 +952,10 @@ class Programs:
                 best = max(fields, key=lambda f: (ext in f["accept"], f["required"], not f["flag"]))
                 result.append({"id": program["id"], "name": program["name"], "field": best["id"], "command": best["command"], "many": best["type"] == "files", "exact": ext in best["accept"]})
         return sorted(result, key=lambda p: not p["exact"])
+
+
+def _is_env(field: dict) -> bool:
+    return bool(field["flag"] and forms.ENV_NAME.fullmatch(field["flag"]))
 
 
 def describe(program: dict) -> str:

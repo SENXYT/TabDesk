@@ -79,11 +79,15 @@ Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auc
 
 ## Programme
 
-**Installieren.** Öffne das Projekt auf github.com, kopiere den Link aus der Adresszeile und füge ihn in TabDesk unter **Programme** ein. TabDesk lädt das Projekt und zeigt dir, woher es kommt, wie es gestartet wird und was installiert würde. Erst wenn du auf **Installieren** tippst, geht es los. Läuft etwas nicht auf ARM64-Linux, steht das dort mit Grund.
+**Installieren.** Öffne das Projekt auf github.com, kopiere den Link aus der Adresszeile und füge ihn in TabDesk unter **Programme** ein. TabDesk lädt das Projekt und zeigt dir, woher es kommt, wie es gestartet wird und was installiert würde. Erst wenn du auf **Installieren** tippst, geht es los. Für die Prüfung lädt TabDesk nur ein paar kleine Dateien, auch bei riesigen Projekten. Läuft etwas nicht auf ARM64-Linux, steht das dort mit Grund.
 
 **Starten.** Jedes Programm bekommt ein Symbol auf dem Schreibtisch. TabDesk versucht zu erkennen, welche Angaben es braucht, und baut daraus ein Formular: Dateien tippst du an, einen Pfad musst du nie schreiben. Deine Angaben werden pro Programm gespeichert. Passt das Formular nicht, ändere es unter **Anpassen**.
 
 **Fragt ein Programm im Terminal nach einer Datei,** tippe unter dem Terminal auf **Datei einfügen**, wähle die Datei und tippe auf **Senden**.
+
+**Bricht ein Programm ab,** erklärt TabDesk bekannte Fehler über der Ausgabe. Fehlt nur ein Paket, kannst du es dort mit einem Tipp nachinstallieren.
+
+**Einstellungen und Zugangsschlüssel** erwarten viele Server als Umgebungsvariable, zum Beispiel `API_KEY`. Nennt das Projekt sie in einer Beispieldatei, stehen sie im Formular. Sonst legst du unter **Anpassen** ein Textfeld an und schreibst den Namen bei „Option“ groß hin. TabDesk speichert die Werte unverschlüsselt in seinem privaten Ordner.
 
 **Webprogramme** (zum Beispiel mit Streamlit, Gradio oder Flask) bekommen den Knopf **Im Browser öffnen**. Andere Apps auf dem Tablet können so ein Programm auch erreichen, solange es läuft.
 
@@ -96,7 +100,11 @@ Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auc
 | Fertige Linux-Programme für ARM64 aus GitHub-Releases | Ja |
 | Programme mit eigenem Fenster | Installieren ja, starten ab Phase 3 |
 | Nur Windows, macOS, Intel/AMD oder Docker | Nein |
-| Quelltext in Rust, Go, C ohne fertige ARM64-Datei | Nein |
+| .deb-Pakete für ARM64 und Java-Programme (.jar) aus GitHub-Releases | Ja |
+| Quelltext in Go oder Rust | Ja, TabDesk baut ihn. Rust dauert oft 5 bis 30 Minuten |
+| Quelltext in C, C++, Java und anderen Sprachen ohne fertige Datei | Nur wenn Debian das Programm hat |
+| Server, die zwingend eine Datenbank wie PostgreSQL brauchen | Nur wenn du sie selbst einrichtest |
+| Programme, die sich selbst abschotten (Sandbox, eigene Benutzer) | Meist nein, das geht ohne Root nicht |
 
 ## Wenn etwas nicht klappt
 
@@ -116,7 +124,7 @@ Befehle in Termux: `tabdesk` (starten), `tabdesk stop`, `restart`, `status`, `ch
 ## Bekannte Grenzen
 
 - Ob ein Programm wirklich läuft, zeigt erst der Versuch. Die Prüfung vorher erkennt nur bekannte Hindernisse.
-- Private GitHub-Projekte und .deb-Dateien gehen nicht.
+- Private GitHub-Projekte gehen nicht.
 - Protokolle: die letzten 20 pro Programm, höchstens 10 MB je Start.
 - 7Z- und RAR-Archive öffnet TabDesk nicht selbst, nur über „Mit Android-App öffnen“.
 - HEIC-Fotos und Videos haben kein Vorschaubild. Welche Videoformate laufen, entscheidet der Browser.
@@ -130,6 +138,7 @@ tabdesk/api.py        HTTP-Schnittstelle          tabdesk/files.py     Dateien u
 tabdesk/security.py   Token und signierte Links   tabdesk/platforms/   alles Termux-Spezifische
 tabdesk/analyze.py    Projekte untersuchen        tabdesk/forms.py     Formulare aus argparse, click, typer
 tabdesk/programs.py   Installieren, Starten       tabdesk/runner.py    Terminal, Ausgabe, Protokolle
+tabdesk/toolchains.py Node.js, Go, Rust laden     tabdesk/diagnose.py  Fehlermeldungen erklären
 tabdesk/procs.py      Prozesse, CPU und RAM       tabdesk/web.py       Downloads
 install.sh, scripts/  Einrichtung und Befehl      tests/               pytest und Bedienungstests
 ```
