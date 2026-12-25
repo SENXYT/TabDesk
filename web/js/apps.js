@@ -1,19 +1,23 @@
 // Eingebaute Programme und wie Dateien geöffnet werden.
 import * as api from './api.js';
 import * as fmt from './format.js';
-import { appIcon, fileIcon, icon } from './icons.js';
-import { chooseBox, confirmBox, dialog, guard, h, notify } from './ui.js';
+import { appIcon, fileIcon, icon, programIcon } from './icons.js';
+import { chooseBox, dialog, guard, h, notify } from './ui.js';
 import { Win, windows } from './wm.js';
 import { FileManager, connect, trashView } from './files.js';
 import { pickFiles } from './picker.js';
 import { canView, view } from './viewer.js';
+import { live, mayQuit, openRuns, openTerminal } from './runs.js';
+import { openProgram, openStore, programs, suitable } from './programs.js';
+import { connectDownloads, openDownloads } from './downloads.js';
 
 const state = { info: null, settings: null, install: null };
 export const info = () => state.info;
 export const settings = () => state.settings;
 
 export function applySettings() {
-  const { theme, scale } = state.settings;
+  const { theme, scale, wall } = state.settings;
+  document.documentElement.dataset.wall = wall;
   const dark = theme === 'dark' || (theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.style.fontSize = `${scale * 100}%`;
@@ -62,13 +66,15 @@ async function openWith(entry, siblings) {
   const options = [];
   if (canView(entry)) options.push({ value: 'view', label: 'TabDesk-Vorschau', text: 'Öffnet die Datei in einem Fenster.' });
   if (state.info.can_open_external) options.push({ value: 'android', label: 'Android-App', text: 'Android zeigt alle passenden Apps.' });
+  try { options.push(...await suitable(entry)); } catch (error) { if (error.code === 'offline') return; }
   const choice = await chooseBox({
     title: `„${entry.name}“ öffnen mit`,
-    text: options.length ? 'Installierte Programme erscheinen hier ab Phase 2.' : 'Dafür gibt es noch kein passendes Programm.',
+    text: options.length ? '' : 'Dafür gibt es noch kein passendes Programm.',
     options,
   });
   if (choice === 'view') openViewer(entry, siblings);
   if (choice === 'android') external(entry);
+  if (choice?.id) openProgram(choice.id, { field: choice.field, command: choice.command, paths: [entry.path] });
 }
 
 // --- Programme ----------------------------------------------------------------------------
@@ -92,27 +98,6 @@ export const openTrash = () => single('trash', () => {
   new Win({ app: 'trash', title: 'Papierkorb', appIcon: () => appIcon('trash'), width: 48, height: 34, content: trash.el, onClose: trash.destroy });
 });
 
-function openPickerDemo() {
-  const row = (label, options) => {
-    const chosen = h('div', { class: 'picked', 'aria-live': 'polite' }, 'Noch nichts ausgewählt');
-    return h('div', { class: 'form-row' }, h('strong', {}, label), h('button', {
-      type: 'button', class: 'button primary',
-      onclick: () => guard(async () => {
-        const paths = await pickFiles(options);
-        if (!paths) return;
-        const seen = await api.post('pick', { paths });
-        chosen.replaceChildren(...paths.map((p, i) => h('div', {}, h('b', {}, fmt.nameOf(p)), h('code', {}, seen.paths[i]))));
-      }),
-    }, icon(options.type === 'folder' ? 'move' : 'select'), options.type === 'folder' ? 'Ordner auswählen' : options.type === 'files' ? 'Dateien auswählen' : 'Datei auswählen'), chosen);
-  };
-  single('picker', () => new Win({
-    app: 'picker', title: 'Auswahl testen', appIcon: () => appIcon('picker'), width: 40, height: 36,
-    content: h('div', { class: 'page' }, h('p', {}, 'So werden Programme ab Phase 2 nach Dateien fragen. Du tippst die Datei an, TabDesk übergibt den Pfad. Darunter steht, was das Programm bekommt.'),
-      row('Eine beliebige Datei', { type: 'file' }), row('Ein Bild', { type: 'file', accept: ['jpg', 'jpeg', 'png', 'webp', 'gif'], title: 'Bild auswählen' }),
-      row('Mehrere Dateien', { type: 'files' }), row('Ein Ordner', { type: 'folder' })),
-  }));
-}
-
 function openSettings() {
   single('settings', () => {
     const choice = (label, key, options) => {
@@ -120,6 +105,12 @@ function openSettings() {
       const paint = () => group.replaceChildren(...options.map(([value, text]) => h('button', { type: 'button', 'aria-pressed': state.settings[key] === value, onclick: () => { guard(() => saveSettings({ [key]: value })); paint(); } }, text)));
       paint();
       return h('div', { class: 'form-row' }, h('strong', {}, label), group);
+    };
+    const walls = () => {
+      const group = h('div', { class: 'walls', role: 'group', 'aria-label': 'Hintergrund' });
+      const paint = () => group.replaceChildren(...[['lagune', 'Lagune'], ['abendrot', 'Abendrot'], ['nordlicht', 'Nordlicht'], ['graphit', 'Graphit']].map(([value, text]) => h('button', { type: 'button', 'aria-pressed': state.settings.wall === value, onclick: () => { guard(() => saveSettings({ wall: value })); paint(); } }, h('img', { src: `wallpaper/${value}.svg`, alt: '', draggable: false }), h('span', {}, text))));
+      paint();
+      return h('div', { class: 'form-row' }, h('strong', {}, 'Hintergrund und Farbe'), group);
     };
     const checks = h('div', { class: 'checks' });
     const run = h('button', { type: 'button', class: 'button', onclick: () => guard(async () => {
@@ -142,10 +133,10 @@ function openSettings() {
     new Win({
       app: 'settings', title: 'Einstellungen', appIcon: () => appIcon('settings'), width: 42, height: 38, onClose: () => removeEventListener('tabdesk-install', paintInstall),
       content: h('div', { class: 'page' }, choice('Aussehen', 'theme', [['auto', 'Wie Android'], ['light', 'Hell'], ['dark', 'Dunkel']]),
-        choice('Größe', 'scale', [[0.9, 'Klein'], [1, 'Normal'], [1.15, 'Groß'], [1.3, 'Sehr groß']]), install,
+        choice('Größe', 'scale', [[0.9, 'Klein'], [1, 'Normal'], [1.15, 'Groß'], [1.3, 'Sehr groß']]), walls(), install,
         h('div', { class: 'form-row' }, h('strong', {}, 'Systemcheck'), run, checks),
         h('div', { class: 'form-row' }, h('strong', {}, 'TabDesk beenden'), h('span', {}, 'Spart Akku, wenn du TabDesk länger nicht brauchst.'), h('button', { type: 'button', class: 'button', onclick: async () => {
-          if (await confirmBox({ title: 'TabDesk beenden?', text: 'Deine Dateien bleiben erhalten. Zum Starten tippst du wieder auf den Startknopf.', ok: 'Beenden' })) guard(() => api.post('shutdown', { sleep: true })).then(() => setTimeout(() => api.events.dispatchEvent(new Event('offline')), 900));
+          if (await mayQuit()) guard(() => api.post('shutdown', { sleep: true })).then(() => setTimeout(() => api.events.dispatchEvent(new Event('offline')), 900));
         } }, 'Beenden')),
         h('p', { class: 'quiet' }, `TabDesk ${state.info.version}`)),
     });
@@ -159,21 +150,33 @@ function openHelp() {
     content: h('div', { class: 'page help' },
       topic('Mit Finger oder S Pen', 'Antippen öffnet. Lange tippen zeigt das Menü. Lange tippen und dann ziehen verschiebt eine Datei.', 'Mehrere Dateien: Tippe oben auf das Häkchen-Symbol und dann alle Dateien an.'),
       topic('Mit Maus und Tastatur', 'Doppelklick öffnet, Rechtsklick zeigt das Menü. Strg+C, Strg+X und Strg+V funktionieren wie gewohnt, Entf löscht, F2 benennt um.'),
+      topic('Programme installieren', 'Kopiere im Browser den Link eines GitHub-Projekts und füge ihn unter „Programme“ ein. TabDesk zeigt dir vorher, was installiert wird und ob es auf deinem Tablet läuft.', 'Braucht ein Programm eine Datei, tippst du sie einfach an. Passt das Formular nicht, änderst du es unter „Anpassen“.'),
+      topic('Programm fragt im Terminal nach einer Datei?', 'Tippe unter dem Terminal auf „Datei einfügen“, wähle die Datei und tippe auf „Senden“.'),
       topic('Fenster', 'Ziehe ein Fenster an den linken oder rechten Rand für eine Bildschirmhälfte, nach oben für die volle Größe.'),
       topic('Wo liegen meine Dateien?', 'Im Ordner „TabDesk“ auf dem Tablet. Du findest ihn auch in der Samsung-App „Eigene Dateien“ unter „Interner Speicher“.'),
       topic('Gut zu wissen: Programme sind nicht eingesperrt', 'Programme laufen in Debian über proot. Das ist keine Sandbox: Ein bösartiges Programm könnte auf alles zugreifen, was Termux darf, auch auf deine Fotos und Dateien. Installiere nur Programme, denen du vertraust.')),
   }));
 }
 
-export const apps = [
-  { id: 'files', name: 'Dateien', words: 'ordner dateimanager explorer', open: () => openFiles('/') },
+const BUILT_IN = [
+  { id: 'files', name: 'Dateien', words: 'ordner dateimanager explorer', pinned: true, open: () => openFiles('/') },
+  { id: 'store', name: 'Programme', words: 'installieren github store laden app', pinned: true, open: () => openStore() },
+  { id: 'terminal', name: 'Terminal', words: 'konsole befehl bash debian linux', pinned: true, open: openTerminal },
+  { id: 'runs', name: 'Laufende Programme', words: 'taskmanager prozesse cpu ram stoppen', pinned: true, open: openRuns },
+  { id: 'downloads', name: 'Downloads', words: 'laden link herunterladen', open: openDownloads },
   { id: 'trash', name: 'Papierkorb', words: 'gelöscht wiederherstellen müll', open: openTrash },
-  { id: 'picker', name: 'Auswahl testen', words: 'datei auswählen formular', open: openPickerDemo },
-  { id: 'settings', name: 'Einstellungen', words: 'dunkel hell systemcheck größe theme', open: openSettings },
+  { id: 'settings', name: 'Einstellungen', words: 'dunkel hell systemcheck größe theme hintergrund', open: openSettings },
   { id: 'help', name: 'Hilfe', words: 'anleitung bedienung sicherheit', open: openHelp },
-];
+].map((a) => ({ ...a, icon: () => appIcon(a.id) }));
+
+/** Eingebaute und installierte Programme. */
+export const apps = () => [...BUILT_IN, ...programs().map((p) => ({
+  id: `program:${p.id}`, name: p.name, words: `${p.repo} ${p.about}`, program: p, icon: () => programIcon(p.name), open: () => openProgram(p.id),
+}))];
 
 /** Öffnet einen Treffer aus der Suche: Ordner im Dateimanager, Dateien in der Vorschau. */
 export const openEntry = (entry) => (entry.dir ? openFiles(entry.path) : openViewer(entry, [entry]));
 
+live.addEventListener('show-files', (e) => openFiles(e.detail));
+connectDownloads({ openEntry, openStore });
 connect({ openFile, openWith, openTrash, pickFiles, info, settings, saveSettings });

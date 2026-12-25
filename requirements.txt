@@ -1,3 +1,4 @@
 # Nur reine Python-Pakete. psutil und Pillow kommen in Termux über "pkg",
 # weil sie sonst kompiliert werden müssten.
 Flask>=3.0,<4
+packaging>=23

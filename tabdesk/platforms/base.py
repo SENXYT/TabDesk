@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,8 @@ from pathlib import Path
 # Unter diesem Pfad sehen Programme in Debian den TabDesk-Ordner.
 GUEST_FILES = "/TabDesk"
 CONTAINER = "debian"
+# Hier liegen installierte Programme innerhalb von Debian.
+GUEST_PROGRAMS = "/root/tabdesk-programme"
 
 
 class Platform:
@@ -62,6 +65,29 @@ class Platform:
         for key, value in (env or {}).items():
             cmd += ["--env", f"{key}={value}"]
         return [*cmd, "--", *argv]
+
+    def programs_dir(self) -> Path | None:
+        """Derselbe Ordner wie GUEST_PROGRAMS, von Termux aus gesehen."""
+        rootfs = self.container_rootfs()
+        return rootfs / GUEST_PROGRAMS.lstrip("/") if rootfs else None
+
+    guest_programs = GUEST_PROGRAMS
+    guest_files = GUEST_FILES
+
+    def arch(self) -> str:
+        return os.uname().machine
+
+    def guest_python(self) -> str:
+        """Python-Version in Debian, z. B. „3.13“. Leer, wenn unbekannt."""
+        rootfs = self.container_rootfs()
+        found = []
+        for folder in ("usr/local/bin", "usr/bin"):
+            for file in (rootfs / folder).glob("python3.*") if rootfs else ():
+                if (match := re.fullmatch(r"python3\.(\d+)", file.name)):
+                    found.append(int(match[1]))
+            if found:
+                break
+        return f"3.{max(found)}" if found else ""
 
     def run_debian(self, argv: list[str], timeout: float = 60, **kw) -> subprocess.CompletedProcess:
         return subprocess.run(

@@ -68,7 +68,7 @@ setup_packages() {
   ok "Alle Pakete sind da."
 }
 
-python_works() { "$VENV/bin/python" -c 'import flask, psutil' 2>/dev/null; }
+python_works() { "$VENV/bin/python" -c 'import flask, packaging, psutil' 2>/dev/null; }
 
 setup_python() {
   step "Python-Umgebung für TabDesk"

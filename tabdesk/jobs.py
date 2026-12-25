@@ -16,7 +16,9 @@ KEEP = 600
 
 
 class Job:
-    def __init__(self, title: str, total: int):
+    def __init__(self, title: str, total: int, kind: str = ""):
+        self.kind = kind
+        self.started = time.time()
         self.id = secrets.token_hex(8)
         self.title = title
         self.total = total
@@ -37,7 +39,7 @@ class Job:
 
     def to_dict(self) -> dict:
         return {"id": self.id, "title": self.title, "state": self.state, "total": self.total,
-                "done": self.done, "result": self.result, "error": self.error}
+                "done": self.done, "started": self.started, "result": self.result, "error": self.error}
 
 
 class Jobs:
@@ -45,8 +47,8 @@ class Jobs:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
 
-    def start(self, title: str, total: int, work: Callable[[Job], object]) -> Job:
-        job = Job(title, total)
+    def start(self, title: str, total: int, work: Callable[[Job], object], kind: str = "") -> Job:
+        job = Job(title, total, kind)
         with self._lock:
             now = time.time()
             self._jobs = {k: j for k, j in self._jobs.items() if j.state == "running" or now - j.finished < KEEP}
@@ -70,6 +72,10 @@ class Jobs:
             job.error = UserError("Unerwarteter Fehler.", "Einzelheiten stehen im Protokoll: tabdesk log").to_dict()
         job.finished = time.time()
         job.state = state
+
+    def list(self, kind: str) -> list[Job]:
+        with self._lock:
+            return [j for j in self._jobs.values() if j.kind == kind]
 
     def get(self, job_id: str) -> Job:
         with self._lock:

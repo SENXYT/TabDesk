@@ -14,11 +14,15 @@ base = Path(tempfile.mkdtemp(prefix="tabdesk-e2e-"))
 port = sys.argv[1]
 os.environ.update(TABDESK_FILES=str(base / "TabDesk"), TABDESK_STATE=str(base / "state"), TABDESK_PORT=port, TABDESK_PLATFORM="linux")
 
-from tabdesk import cli, config  # noqa: E402
-from tabdesk.platforms import detect  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import functools  # noqa: E402
+import subprocess  # noqa: E402
+
+from direct import DirectPlatform  # noqa: E402
+from tabdesk import api, cli, config  # noqa: E402
 from tabdesk.security import Auth  # noqa: E402
 
-platform = detect()
+platform = DirectPlatform(base)
 root, state = config.prepare(platform)
 for i, color in enumerate(["#c2553d", "#3d7ec2", "#4a9a5f"], 1):
     Image.new("RGB", (1200, 800), color).save(root / f"Bilder/Foto {i}.jpg")
@@ -46,6 +50,29 @@ with zipfile.ZipFile(root / "Downloads/paket.zip", "w") as z:
 (root / "Ergebnisse/Viele").mkdir()
 for i in range(450):
     (root / f"Ergebnisse/Viele/Datei {i}.txt").write_text("x")
+# Nachgebautes GitHub mit einem kleinen Programm.
+api.Programs = functools.partial(api.Programs, github=str(base / "github"), fetch=lambda url: None)
+demo = base / "github/ich/bild-info"
+demo.mkdir(parents=True)
+(demo / "main.py").write_text('''"""Zeigt Angaben zu einem Bild."""
+import argparse, os, time
+p = argparse.ArgumentParser()
+p.add_argument("bild", help="Path to the image")
+p.add_argument("--art", choices=["kurz", "lang"], default="kurz", help="Wie ausführlich")
+p.add_argument("--warten", action="store_true", help="Wartet am Ende")
+if __name__ == "__main__":
+    a = p.parse_args()
+    print("Bild:", a.bild, os.path.getsize(a.bild) > 0, a.art)
+    open("bericht.txt", "w").write("ok")
+    if a.warten:
+        print("Name?", end=" ", flush=True)
+        print("Hallo", input())
+        time.sleep(600)
+''')
+git = ["git", "-C", str(demo), "-c", "user.name=t", "-c", "user.email=t@t"]
+subprocess.run([*git, "init", "-q"], check=True)
+subprocess.run([*git, "add", "-A"], check=True)
+subprocess.run([*git, "commit", "-qm", "x"], check=True)
 print(root, flush=True)
 print(f"http://127.0.0.1:{port}/#start={Auth(state).new_code()}", flush=True)
 cli.serve(platform)

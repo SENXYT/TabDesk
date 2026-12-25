@@ -1,9 +1,11 @@
 // Start, Anmeldung, Taskleiste und Startmenü.
 import * as api from './api.js';
-import { appIcon, fileIcon, icon } from './icons.js';
+import { fileIcon, icon } from './icons.js';
 import { button, clearNotes, closeTopLayer, guard, h, hasLayer, noteHistory, notes, notify, pushLayer, renderNote, showMenu } from './ui.js';
 import { activeWindow, changes, showDesktop, toggleFromTaskbar, windows } from './wm.js';
 import { apps, loadInfo, openEntry, openFiles, saveSettings } from './apps.js';
+import { changed as programsChanged, loadPrograms, uninstall } from './programs.js';
+import { connectRuns } from './runs.js';
 import { bus } from './files.js';
 
 const $ = (id) => document.getElementById(id);
@@ -26,6 +28,7 @@ async function serverGone() {
   waiting = false;
   if (!started) { start(); return; }
   $('gate').hidden = true;
+  loadPrograms().catch(() => {});
   bus.dispatchEvent(new Event('change'));
 }
 function needLogin() {
@@ -62,6 +65,8 @@ async function start() {
   started = true;
   buildDesktop();
   buildTaskbar();
+  loadPrograms().catch(() => {});
+  connectRuns();
   if (info.storage_error) notify({ title: 'TabDesk darf noch nicht auf den Speicher zugreifen', text: 'Öffne Termux, tippe „termux-setup-storage“ ein und wähle „Erlauben“. Danach TabDesk neu öffnen.', type: 'error' });
 }
 addEventListener('hashchange', async () => { if (await takeStartCode()) start(); });
@@ -70,12 +75,17 @@ document.addEventListener('visibilitychange', async () => { if (!document.hidden
 // --- Schreibtisch -----------------------------------------------------------------------------------
 
 function buildDesktop() {
-  $('icons').replaceChildren(...apps.map((app) => h('button', { type: 'button', class: 'desk-icon', data: app.id === 'trash' ? { drop: 'trash' } : {}, onclick: app.open }, appIcon(app.id), h('span', {}, app.name))));
+  const paint = () => $('icons').replaceChildren(...apps().map((app) => h('button', {
+    type: 'button', class: 'desk-icon', data: app.id === 'trash' ? { drop: 'trash' } : {}, onclick: app.open,
+    oncontextmenu: app.program ? (e) => { e.stopPropagation(); e.preventDefault(); showMenu(e.clientX, e.clientY, [{ label: 'Öffnen', icon: 'open', action: app.open }, { label: 'Deinstallieren', icon: 'trash', danger: true, action: () => guard(() => uninstall(app.program)) }]); } : null,
+  }, app.icon(), h('span', {}, app.name))));
+  paint();
+  programsChanged.addEventListener('change', paint);
   $('desktop').addEventListener('contextmenu', (e) => {
     if (e.target.closest('.window')) return;
     showMenu(e.clientX, e.clientY, [
       { label: 'Dateien öffnen', icon: 'home', action: () => openFiles('/') },
-      { label: 'Einstellungen', icon: 'settings', action: () => apps.find((a) => a.id === 'settings').open() },
+      { label: 'Einstellungen', icon: 'settings', action: () => apps().find((a) => a.id === 'settings').open() },
     ]);
   });
 }
@@ -91,7 +101,12 @@ function buildTaskbar() {
   new MutationObserver(paintTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   paintTheme();
   const startButton = h('button', { type: 'button', class: 'start', 'aria-label': 'Startmenü', onclick: toggleStart }, icon('grid'), h('span', {}, 'Start'));
-  $('taskbar').replaceChildren(startButton, running, theme, bell, clock, h('button', { type: 'button', class: 'show-desktop', title: 'Schreibtisch zeigen', 'aria-label': 'Schreibtisch zeigen', onclick: showDesktop }));
+  const pins = h('div', { class: 'pins' });
+  $('taskbar').replaceChildren(h('div', { class: 'dock' }, startButton, pins, running),
+    h('div', { class: 'tray' }, theme, bell, clock, h('button', { type: 'button', class: 'show-desktop', title: 'Schreibtisch zeigen', 'aria-label': 'Schreibtisch zeigen', onclick: showDesktop })));
+  const paintPins = () => pins.replaceChildren(...apps().filter((a) => a.pinned && !windows.some((w) => w.app === a.id)).map((a) => h('button', { type: 'button', class: 'pin', title: a.name, 'aria-label': a.name, onclick: a.open }, a.icon())));
+  changes.addEventListener('change', paintPins);
+  paintPins();
 
   const paintTasks = () => running.replaceChildren(...windows.map((w) => h('button', {
     type: 'button', class: `task${activeWindow() === w ? ' active' : ''}${w.minimized ? ' minimized' : ''}`, title: w.title, onclick: () => toggleFromTaskbar(w),
@@ -148,11 +163,11 @@ function toggleStart() {
   const input = h('input', { type: 'search', placeholder: 'Programme und Dateien suchen', 'aria-label': 'Programme und Dateien suchen', autocomplete: 'off' });
   let round = 0;
   let timer;
-  const appList = (list) => h('div', { class: 'start-apps' }, list.map((a) => h('button', { type: 'button', class: 'start-app', onclick: run(a.open) }, appIcon(a.id), h('span', {}, a.name))));
+  const appList = (list) => h('div', { class: 'start-apps' }, list.map((a) => h('button', { type: 'button', class: 'start-app', onclick: run(a.open) }, a.icon(), h('span', {}, a.name))));
   const paint = async () => {
     const mine = ++round;
     const query = input.value.trim().toLowerCase();
-    const found = apps.filter((a) => !query || `${a.name} ${a.words}`.toLowerCase().includes(query));
+    const found = apps().filter((a) => !query || `${a.name} ${a.words}`.toLowerCase().includes(query));
     const files = h('div', { class: 'start-files' });
     results.replaceChildren(found.length ? appList(found) : '', files);
     if (!query) return;

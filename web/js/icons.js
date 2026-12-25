@@ -19,13 +19,22 @@ const LINE = {
   bell: '<path d="M6 16.500h12l-1.500-2.500v-3.500a4.500 4.500 0 00-9 0V14L6 16.500zM10 19.500h4"/>', sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3.500v1.500M12 19v1.500M3.500 12H5M19 12h1.500M6 6l1 1M17 17l1 1M18 6l-1 1M7 17l-1 1"/>',
   moon: '<path d="M19.500 14.500A8 8 0 019.500 4.500a8 8 0 1010 10z"/>', check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>', plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>',
   move: '<path d="M3.500 17.500v-11A1.500 1.500 0 015 5h4l2 2.500h8A1.500 1.500 0 0120.500 9v8.500A1.500 1.500 0 0119 19H5a1.500 1.500 0 01-1.500-1.500zM8.500 13.200h6.500M12.700 10.700l2.500 2.500-2.500 2.500"/>',
+  files: '<path d="M3.500 18V7A2 2 0 015.500 5H9l2.200 2.500h7.300a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2zM3.500 11h17"/>',
+  store: '<path d="M12 3.800l7.300 4.100v8.200L12 20.200l-7.300-4.100V7.900zM4.700 7.900L12 12l7.300-4.100M12 12v8.200"/>', terminal: '<path d="M5.500 7.500l4.500 4.500-4.500 4.500M12.500 17h6"/>',
+  runs: '<path d="M3.500 12.500h4L10 6l4 12 2.500-5.500h4"/>', play: '<path d="M8 5.500v13l10.500-6.500z"/>', stop: '<rect x="6.500" y="6.500" width="11" height="11" rx="2" fill="currentColor"/>',
+  send: '<path d="M5 12h13M12.500 6.500L18 12l-5.500 5.500"/>', file: '<path d="M7 4h7l4 4v12H7zM14 4v4h4"/>', globe: '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c3 2.500 3.500 6 3.500 8.500s-.500 6-3.500 8.500c-3-2.500-3.500-6-3.500-8.500s.500-6 3.500-8.500z"/>',
+  down: '<path d="M7 10l5 5 5-5"/>', log: '<path d="M6 4h12v16H6zM9 9h6M9 13h6M9 17h3"/>',
   settings: '<path d="M5 7h7M16 7h3M5 12h2M11 12h8M5 17h8M17 17h2"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/>',
   warn: '<path d="M12 4.500L3.500 19h17L12 4.500zM12 10v4M12 16.500h.01"/>', help: '<circle cx="12" cy="12" r="8.500"/><path d="M9.700 9.500a2.400 2.400 0 114 1.800c-1 .800-1.700 1.200-1.700 2.400M12 16.500h.01"/>',
   Downloads: '<path d="M12 4v10M8 10.500l4 4 4-4M5 18.500h14"/>', Dokumente: '<path d="M7 4h7l4 4v12H7zM14 4v4h4M10 12.500h5M10 16h5"/>',
   Bilder: '<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.500"/><path d="M5 17l5-4.500 3 2.500 3-3 4 4"/>', Videos: '<rect x="4" y="6" width="11" height="12" rx="2"/><path d="M15 11l5-3v8l-5-3"/>',
   Musik: '<path d="M9 17.500V6l10-2v11.500"/><circle cx="6.500" cy="17.500" r="2.500"/><circle cx="16.500" cy="15.500" r="2.500"/>', Ergebnisse: '<path d="M12 4l2.400 5 5.600.700-4.100 3.800 1.100 5.500-5-2.800L7 19l1.100-5.500L4 9.700 9.600 9z"/>', home: '<path d="M4 11.500L12 5l8 6.500M6.500 10v9h11v-9"/>',
 };
-const KIND_COLOR = { image: '#2f9e6e', video: '#8a5cd1', audio: '#d1609a', pdf: '#d64545', archive: '#b07a1e', document: '#3b7dd8', code: '#4d6a7f', text: '#6d7a83', file: '#7f8b92' };
+let count = 0;
+const KIND_COLOR = {
+  image: ['#5fd6a0', '#1c9a72'], video: ['#b48bff', '#6d43d8'], audio: ['#ff8cc0', '#d13c86'], pdf: ['#ff8a75', '#dd3b3b'], archive: ['#ffc66b', '#dd8420'],
+  document: ['#74b4ff', '#2e6be0'], code: ['#7d8ca6', '#3f4d66'], text: ['#a3afc0', '#66748a'], file: ['#b3bdca', '#7b8798'],
+};
 const KIND_GLYPH = {
   image: '<path d="M11 34l8-9 6 6 4-4 8 9"/><circle cx="31" cy="21" r="2.500"/>', video: '<path d="M19 20l12 7.500L19 35z" fill="#fff"/>',
   audio: '<path d="M20 35V20l11-2.500V32"/><circle cx="17.500" cy="35" r="2.500" fill="#fff"/><circle cx="28.500" cy="32" r="2.500" fill="#fff"/>', pdf: '<path d="M15 36c5-4 9-12 8-18-3 5 3 13 10 13-6-1.500-13 0-18 5z"/>',
@@ -43,16 +52,33 @@ function svg(box, inner, className) {
 export const icon = (name) => svg(24, LINE[name] || LINE.info, 'icon');
 
 export function fileIcon(kind, name = '') {
+  const id = `v${++count}`;
   if (kind === 'folder') {
     const mark = LINE[name] && /^[A-Z]/.test(name)
-      ? `<g transform="translate(15 17.500) scale(.75)" fill="none" stroke="var(--folder-mark)" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round">${LINE[name]}</g>` : '';
-    return svg(48, `<path d="M5 12a3 3 0 013-3h10l4 4.500h18a3 3 0 013 3V20H5z" fill="var(--folder-back)"/><path d="M4 18.500h40V37a3 3 0 01-3 3H7a3 3 0 01-3-3z" fill="var(--folder)"/>${mark}`, 'file-icon');
+      ? `<g transform="translate(15 18.5) scale(.75)" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" opacity=".95">${LINE[name]}</g>` : '';
+    return svg(48, `<defs><linearGradient id="${id}" x2="0" y2="1"><stop stop-color="#7cc4ff"/><stop offset="1" stop-color="#3d8bfd"/></linearGradient></defs><path d="M4 13a5 5 0 015-5h9.200a5 5 0 013.700 1.600L25 13h14a5 5 0 015 5v8H4z" fill="#2b6fdc"/><path d="M4 21a4 4 0 014-4h32a4 4 0 014 4v14a6 6 0 01-6 6H10a6 6 0 01-6-6z" fill="url(#${id})"/><path d="M8 17.500h32" stroke="#fff" stroke-opacity=".5" stroke-linecap="round"/>${mark}`, 'file-icon');
   }
-  return svg(48, `<path d="M11 5h18l9 9v26a3 3 0 01-3 3H11a3 3 0 01-3-3V8a3 3 0 013-3z" fill="${KIND_COLOR[kind] || KIND_COLOR.file}"/><path d="M29 5l9 9h-7a2 2 0 01-2-2z" fill="#fff" opacity=".35"/><g fill="none" stroke="#fff" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round">${KIND_GLYPH[kind] || ''}</g>`, 'file-icon');
+  const [light, dark] = KIND_COLOR[kind] || KIND_COLOR.file;
+  return svg(48, `<defs><linearGradient id="${id}" x2=".4" y2="1"><stop stop-color="${light}"/><stop offset="1" stop-color="${dark}"/></linearGradient></defs><path d="M14 4h14.500a4 4 0 012.800 1.200l7.500 7.500A4 4 0 0140 15.500V38a6 6 0 01-6 6H14a6 6 0 01-6-6V10a6 6 0 016-6z" fill="url(#${id})"/><path d="M30 5v6a4 4 0 004 4h5.800" fill="#fff" opacity=".35"/><g fill="none" stroke="#fff" stroke-width="2.500" stroke-linecap="round" stroke-linejoin="round">${KIND_GLYPH[kind] || ''}</g>`, 'file-icon');
 }
 
-const APP_COLOR = { files: '#e0982f', trash: '#6d7a83', picker: '#2f9e6e', settings: '#3f6f8f', help: '#1f8a8a', viewer: '#8a5cd1' };
-const APP_GLYPH = { files: 'home', trash: 'trash', picker: 'select', settings: 'settings', help: 'help', viewer: 'Bilder' };
+const APPS = {
+  files: ['#5bb8ff', '#2566e8', 'files'], trash: ['#98a4b5', '#5a6678', 'trash'], settings: ['#8d9bb5', '#46526b', 'settings'], help: ['#5ad6c0', '#0f8f95', 'help'],
+  viewer: ['#c08cff', '#7440dd', 'Bilder'], store: ['#ffb35c', '#f0562f', 'store'], terminal: ['#4a5468', '#171c28', 'terminal'], runs: ['#6fe08f', '#138a5c', 'runs'], downloads: ['#ff8fb0', '#d43a78', 'Downloads'],
+};
+const tile = (light, dark, inner) => {
+  const id = `v${++count}`;
+  return svg(48, `<defs><linearGradient id="${id}" x2=".5" y2="1"><stop stop-color="${light}"/><stop offset="1" stop-color="${dark}"/></linearGradient></defs><path d="M24 2C40 2 46 8 46 24S40 46 24 46 2 40 2 24 8 2 24 2z" fill="url(#${id})"/><path d="M24 3C39 3 45 9 45 24" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1"/>${inner}`, 'app-icon');
+};
 export function appIcon(id) {
-  return svg(48, `<rect x="3" y="3" width="42" height="42" rx="11" fill="${APP_COLOR[id] || '#4d6a7f'}"/><g transform="translate(10 10) scale(1.167)" fill="none" stroke="#fff" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round">${LINE[APP_GLYPH[id]] || LINE.open}</g>`, 'app-icon');
+  const [light, dark, glyph] = APPS[id] || ['#98a4b5', '#5a6678', 'open'];
+  return tile(light, dark, `<g transform="translate(10.800 10.800) scale(1.100)" fill="none" stroke="#fff" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round">${LINE[glyph]}</g>`);
+}
+/** Symbol für installierte Programme: Anfangsbuchstabe, Farbe aus dem Namen. */
+export function programIcon(name) {
+  let n = 7;
+  for (const c of name) n = (n * 31 + c.codePointAt(0)) % 360;
+  const icon_ = tile(`hsl(${n} 75% 64%)`, `hsl(${(n + 35) % 360} 65% 42%)`, '<text x="24" y="32" text-anchor="middle" font-size="22" font-weight="700" fill="#fff" font-family="system-ui, sans-serif"></text>');
+  icon_.querySelector('text').textContent = (name.match(/[\p{L}\p{N}]/u)?.[0] || '?').toUpperCase();
+  return icon_;
 }

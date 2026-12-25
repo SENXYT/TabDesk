@@ -41,7 +41,7 @@ export async function transfer(op, items, dest) {
   return runJob(job);
 }
 
-async function runJob(job) {
+export async function runJob(job) {
   const note = notify({ title: job.title, running: true, action: { label: 'Abbrechen', run: () => guard(() => api.post(`jobs/${job.id}/cancel`)) } });
   try {
     const result = await api.waitForJob(job, (done, total) => note.update({ done, total, text: total ? `${fmt.size(done)} von ${fmt.size(total)}` : fmt.size(done) }));

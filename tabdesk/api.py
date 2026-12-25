@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -11,12 +12,13 @@ from urllib.parse import urlencode
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException
 
-from . import __version__, archives, config, thumbs
+from . import __version__, archives, config, procs, thumbs, web
 from .errors import NotFound, UserError, from_os_error
 from .files import FileStore
 from .jobs import Jobs
 from .platforms import Platform
-from .platforms.base import GUEST_FILES
+from .programs import Programs, describe, parse_repo
+from .runner import Runner
 from .security import Auth
 from .trash import Trash
 
@@ -56,7 +58,10 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     jobs = Jobs()
     settings = config.Settings(state / "settings.json")
     cache = state / "vorschau"
-    app.extensions["tabdesk"] = {"auth": auth, "store": store, "trash": trash, "jobs": jobs, "settings": settings}
+    runner = Runner(state / "logs", port)
+    programs = Programs(platform, state, store, runner)
+    app.extensions["tabdesk"] = {"auth": auth, "store": store, "trash": trash, "jobs": jobs, "settings": settings,
+                                 "runner": runner, "programs": programs}
 
     def housekeeping() -> None:
         try:
@@ -65,7 +70,15 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
         except Exception:
             log.exception("Aufräumen fehlgeschlagen")
 
+    def housekeeping_debian() -> None:
+        try:
+            runner.recover()
+            programs.clean_up()
+        except Exception:
+            log.exception("Aufräumen in Debian fehlgeschlagen")
+
     housekeeping()
+    threading.Thread(target=housekeeping_debian, daemon=True).start()
     allowed_hosts = {f"{h}:{port}" for h in ("127.0.0.1", "localhost")}
     public = {"/api/ping", "/api/login"}
 
@@ -244,7 +257,7 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
         if not isinstance(paths, list) or not paths:
             raise UserError("Es ist nichts ausgewählt.")
         real = [store.resolve(p) for p in paths]
-        return jsonify(paths=[(GUEST_FILES + store.virtual(p)).rstrip("/") for p in real])
+        return jsonify(paths=[(platform.guest_files + store.virtual(p)).rstrip("/") for p in real])
 
     # --- Aufgaben --------------------------------------------------------------
 
@@ -256,6 +269,129 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     def job_cancel(job_id: str):
         jobs.get(job_id).cancel()
         return jsonify(ok=True)
+
+    # --- Programme --------------------------------------------------------------
+
+    def show(program: dict) -> dict:
+        return {**program, "command": describe(program)}
+
+    @app.get("/api/programs")
+    def program_list():
+        return jsonify(programs=[show(p) for p in programs.list()])
+
+    @app.get("/api/suitable")
+    def suitable():
+        return jsonify(programs=programs.suitable(request.args.get("name", "")))
+
+    @app.post("/api/programs/inspect")
+    def inspect():
+        """Lädt und untersucht ein Projekt. Installiert oder startet dabei nichts."""
+        data = body()
+        update = programs.get(data["update"]) if "update" in data else None
+        name = update["name"] if update else "/".join(parse_repo(data.get("url"))[:2])
+        return jsonify(jobs.start(f"„{name}“ wird geprüft", 0, lambda job: programs.inspect(data.get("url"), job, update)).to_dict())
+
+    @app.post("/api/programs/discard")
+    def discard():
+        programs.discard(body().get("plan"))
+        return jsonify(ok=True)
+
+    @app.post("/api/programs/install")
+    def install():
+        data = body()
+        return jsonify(programs.install(data.get("plan"), data.get("start"), data.get("apt"), data.get("name")).summary())
+
+    @app.get("/api/programs/<pid>")
+    def program(pid: str):
+        return jsonify(show(programs.get(pid)))
+
+    @app.put("/api/programs/<pid>")
+    def program_update(pid: str):
+        return jsonify(show(programs.update_settings(pid, body())))
+
+    @app.post("/api/programs/<pid>/help")
+    def program_help(pid: str):
+        programs.get(pid)
+        return jsonify(jobs.start("Hilfetext lesen", 0, lambda job: programs.detect_from_help(pid)).to_dict())
+
+    @app.post("/api/programs/<pid>/start")
+    def program_start(pid: str):
+        data = body()
+        return jsonify(programs.start(pid, data.get("values"), data.get("extra")).summary())
+
+    @app.post("/api/programs/<pid>/uninstall")
+    def program_uninstall(pid: str):
+        data = body()
+        if data.get("confirm") is not True:
+            raise UserError("Deinstallieren braucht eine Bestätigung.")
+        name = programs.get(pid)["name"]
+        return jsonify(jobs.start(f"„{name}“ deinstallieren", 0, lambda job: programs.uninstall(pid, data.get("keep") is True)).to_dict())
+
+    @app.get("/api/programs/<pid>/own-files")
+    def program_own_files(pid: str):
+        return jsonify(count=len(programs.own_files(programs.get(pid))))
+
+    @app.post("/api/terminal")
+    def terminal():
+        return jsonify(programs.terminal().summary())
+
+    @app.post("/api/runs/poll")
+    def runs_poll():
+        data = body()
+        return jsonify(runner.poll(data.get("seen"), data.get("rev")))
+
+    @app.get("/api/runs/usage")
+    def runs_usage():
+        return jsonify(runs=runner.meter.sample(), system=procs.system())
+
+    @app.post("/api/runs/<run_id>/<action>")
+    def run_action(run_id: str, action: str):
+        data = body()
+        if action == "input":
+            runner.send(run_id, data.get("text"))
+        elif action == "resize":
+            runner.resize(run_id, data.get("rows"), data.get("cols"))
+        elif action == "stop":
+            runner.stop(run_id)
+        elif action == "restart":
+            return jsonify(runner.restart(run_id).summary())
+        elif action == "forget":
+            runner.forget(run_id)
+        elif action == "save-files":
+            run = runner.get(run_id)
+            files = getattr(run, "new_files", [])
+            owner = programs.get(run.program)
+            return jsonify(jobs.start("Dateien nach „Ergebnisse“ kopieren", 0, lambda job: programs.save_files(owner, files)).to_dict())
+        else:
+            raise UserError("Diese Funktion gibt es nicht.", "Lade die Seite neu.", 404, "http")
+        return jsonify(ok=True)
+
+    @app.get("/api/logs/<name>")
+    def log_list(name: str):
+        return jsonify(logs=runner.list_logs(name))
+
+    @app.get("/api/logs/<name>/<file>")
+    def log_text(name: str, file: str):
+        return jsonify(runner.read_log(name, file))
+
+    # --- Downloads --------------------------------------------------------------
+
+    @app.get("/api/downloads")
+    def download_list():
+        return jsonify(jobs=[j.to_dict() for j in reversed(jobs.list("download"))])
+
+    @app.post("/api/downloads")
+    def download():
+        url = web.check_url(body().get("url"))
+        try:
+            parse_repo(url)
+            is_repo = not re.search(r"github\.com/[^/]+/[^/]+/\w+/", url)
+        except UserError:
+            is_repo = False
+        if is_repo:
+            raise UserError("Das ist ein GitHub-Projekt, keine einzelne Datei.", "Projekte installierst du unter „Programme“.", 409, "repo", url=url)
+        title = web.file_name(url, None, "")
+        return jsonify(jobs.start(title, 0, lambda job: web.download(store, url, job), "download").to_dict())
 
     # --- Papierkorb --------------------------------------------------------------
 

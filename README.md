@@ -1,12 +1,12 @@
 # TabDesk
 
-Eine Desktop-Oberfläche für dein Android-Tablet: Fenster, Taskleiste, Startmenü und ein Dateimanager, alles per Finger, S Pen, Maus oder Tastatur. Gebaut für das Samsung Galaxy Tab S10+ mit Termux und Debian, ohne Root.
+Eine Desktop-Oberfläche für dein Android-Tablet: Dateien verwalten, Programme von GitHub installieren und bedienen, alles per Finger, S Pen, Maus oder Tastatur. Gebaut für das Samsung Galaxy Tab S10+ mit Termux und Debian, ohne Root.
 
-**Stand: Phase 1 von 3.** Fertig sind Installation, Desktop, Dateimanager und Auswahlfenster. Programme installieren und starten kommt in Phase 2, Programme mit eigenem Fenster in Phase 3.
+**Stand: Phase 2 von 3.** Fertig sind Desktop, Dateimanager, Programme von GitHub installieren und starten, Terminal, Downloads und die Übersicht der laufenden Programme. Programme mit eigenem Fenster kommen in Phase 3.
 
 ## Wichtig zur Sicherheit
 
-**proot ist keine Sandbox.** Programme laufen später in Debian über proot. Das hält Ordnung, sperrt aber nichts ein: Ein bösartiges Programm könnte auf alles zugreifen, was Termux darf, auch auf deine Fotos und Dateien. Installiere nur Programme, denen du vertraust.
+**proot ist keine Sandbox.** Programme laufen in Debian über proot. Das hält Ordnung, sperrt aber nichts ein: Ein bösartiges Programm könnte auf alles zugreifen, was Termux darf, auch auf deine Fotos und Dateien. Das gilt schon beim Installieren. Installiere nur Programme, denen du vertraust.
 
 ## Installation
 
@@ -77,6 +77,27 @@ Benutze immer denselben Browser. Die Anmeldung gilt nur für den Browser, den de
 
 Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auch in Samsungs „Eigene Dateien“. Gelöschtes kommt immer in den Papierkorb, endgültig gelöscht wird nur nach Nachfrage.
 
+## Programme
+
+**Installieren.** Öffne das Projekt auf github.com, kopiere den Link aus der Adresszeile und füge ihn in TabDesk unter **Programme** ein. TabDesk lädt das Projekt und zeigt dir, woher es kommt, wie es gestartet wird und was installiert würde. Erst wenn du auf **Installieren** tippst, geht es los. Läuft etwas nicht auf ARM64-Linux, steht das dort mit Grund.
+
+**Starten.** Jedes Programm bekommt ein Symbol auf dem Schreibtisch. TabDesk versucht zu erkennen, welche Angaben es braucht, und baut daraus ein Formular: Dateien tippst du an, einen Pfad musst du nie schreiben. Deine Angaben werden pro Programm gespeichert. Passt das Formular nicht, ändere es unter **Anpassen**.
+
+**Fragt ein Programm im Terminal nach einer Datei,** tippe unter dem Terminal auf **Datei einfügen**, wähle die Datei und tippe auf **Senden**.
+
+**Webprogramme** (zum Beispiel mit Streamlit, Gradio oder Flask) bekommen den Knopf **Im Browser öffnen**. Andere Apps auf dem Tablet können so ein Programm auch erreichen, solange es läuft.
+
+**Laufende Programme** zeigt Laufzeit, CPU und RAM. Was Android sperrt, steht dort als „nicht verfügbar“. **Stoppen** beendet auch alle Unterprozesse. Schließt du nur das Fenster, läuft das Programm weiter; ein Terminal endet mit seinem Fenster.
+
+| Art | Klappt das? |
+|---|---|
+| Python-Programme | Ja, jedes in seiner eigenen Umgebung |
+| Node.js-Programme, Shell-Skripte | Ja |
+| Fertige Linux-Programme für ARM64 aus GitHub-Releases | Ja |
+| Programme mit eigenem Fenster | Installieren ja, starten ab Phase 3 |
+| Nur Windows, macOS, Intel/AMD oder Docker | Nein |
+| Quelltext in Rust, Go, C ohne fertige ARM64-Datei | Nein |
+
 ## Wenn etwas nicht klappt
 
 | Problem | Lösung |
@@ -86,12 +107,17 @@ Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auc
 | „Android erlaubt den Zugriff nicht“ | Einstellungen → Apps → Termux → Berechtigungen → Dateien erlauben, sonst `termux-setup-storage` in Termux. |
 | Pakete laden nicht | In Termux `termux-change-repo` eingeben, anderen Server wählen, `install.sh` neu starten. |
 | „Bitte über den Startknopf öffnen“ | Genau das tun. Der Browser wurde gewechselt oder seine Daten wurden gelöscht. |
+| Installation bricht ab | Im Fenster steht der Grund. Es bleibt nichts Halbes zurück. |
+| Programm wird „von Android beendet“ | Schritt 2, „Untergeordnete Prozesse“, oder das Programm braucht zu viel RAM. |
 | Unklar, was fehlt | TabDesk → Einstellungen → Systemcheck, oder `tabdesk check` in Termux. |
 
 Befehle in Termux: `tabdesk` (starten), `tabdesk stop`, `restart`, `status`, `check`, `log`, `update`.
 
 ## Bekannte Grenzen
 
+- Ob ein Programm wirklich läuft, zeigt erst der Versuch. Die Prüfung vorher erkennt nur bekannte Hindernisse.
+- Private GitHub-Projekte und .deb-Dateien gehen nicht.
+- Protokolle: die letzten 20 pro Programm, höchstens 10 MB je Start.
 - 7Z- und RAR-Archive öffnet TabDesk nicht selbst, nur über „Mit Android-App öffnen“.
 - HEIC-Fotos und Videos haben kein Vorschaubild. Welche Videoformate laufen, entscheidet der Browser.
 - Läuft TabDesk nicht, könnte theoretisch eine bösartige App auf dem Tablet dessen lokale Adresse übernehmen. TabDesk prüft das beim Start und warnt dann.
@@ -102,9 +128,12 @@ Befehle in Termux: `tabdesk` (starten), `tabdesk stop`, `restart`, `status`, `ch
 web/                  Oberfläche, nur statische Dateien, spricht ausschließlich über /api und /media
 tabdesk/api.py        HTTP-Schnittstelle          tabdesk/files.py     Dateien und Pfadprüfung
 tabdesk/security.py   Token und signierte Links   tabdesk/platforms/   alles Termux-Spezifische
+tabdesk/analyze.py    Projekte untersuchen        tabdesk/forms.py     Formulare aus argparse, click, typer
+tabdesk/programs.py   Installieren, Starten       tabdesk/runner.py    Terminal, Ausgabe, Protokolle
+tabdesk/procs.py      Prozesse, CPU und RAM       tabdesk/web.py       Downloads
 install.sh, scripts/  Einrichtung und Befehl      tests/               pytest und Bedienungstests
 ```
 
 Auf normalem Linux: `pip install -r requirements-dev.txt`, dann `python -m tabdesk`. Alle Tests: `tests/all.sh` (braucht Node.js mit Playwright). Für eine spätere APK steht die Serveradresse in `web/js/config.js`.
 
-Enthält [pdf.js](https://mozilla.github.io/pdf.js/) (Apache-2.0).
+Enthält [pdf.js](https://mozilla.github.io/pdf.js/) (Apache-2.0) und [xterm.js](https://xtermjs.org/) (MIT).

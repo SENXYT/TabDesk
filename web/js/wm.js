@@ -91,13 +91,14 @@ export class Win {
   }
 
   /** Hält Fenster nach Drehen oder DeX-Wechsel erreichbar. */
-  fit() {
+  fit(whole = false) {
     const space = area();
     const r = this.rect;
     r.w = Math.min(r.w, space.width);
     r.h = Math.min(r.h, space.height);
     r.x = Math.min(Math.max(r.x, 90 - r.w), space.width - 90);
     r.y = Math.min(Math.max(r.y, 0), space.height - 48);
+    if (whole) { r.x = Math.max(0, Math.min(r.x, space.width - r.w)); r.y = Math.max(0, Math.min(r.y, space.height - r.h)); }
     this.#apply();
   }
 
@@ -188,4 +189,4 @@ export function showDesktop() {
   if (open.length) open.forEach((w) => w.minimize()); else windows.forEach((w) => w.focus());
 }
 
-addEventListener('resize', () => windows.forEach((w) => w.fit()));
+addEventListener('resize', () => windows.forEach((w) => w.fit(true)));

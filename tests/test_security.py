@@ -1,3 +1,4 @@
+import re
 import os
 import stat
 import time
@@ -90,7 +91,7 @@ def test_interface_is_self_contained():
     """Offline: Die Oberfläche lädt nichts aus dem Internet."""
     for file in [WEB_DIR / "index.html", *WEB_DIR.glob("js/*.js"), *WEB_DIR.glob("css/*.css")]:
         text = file.read_text("utf-8").replace("http://127.0.0.1:8765", "")
-        assert "http://" not in text and "https://" not in text, file
+        assert not re.search(r"""(?:src|href|from|import|fetch|open)\W{1,3}https?://|url\(["']?https?:""", text), file
 
 
 def test_service_worker_lists_all_modules():

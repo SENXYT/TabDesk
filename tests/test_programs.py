@@ -1,0 +1,617 @@
+import io
+import json
+import shutil
+import subprocess
+import tarfile
+import time
+
+import psutil
+import pytest
+
+from direct import DirectPlatform
+from tabdesk import analyze, forms, procs, web
+from tabdesk.errors import UserError
+from tabdesk.programs import parse_repo
+from tabdesk.runner import Run, Runner, Step
+
+DEMO = '''
+import argparse, os, subprocess, sys, time
+p = argparse.ArgumentParser()
+p.add_argument("bild", help="Path to image")
+p.add_argument("--groesse", type=int, default=10)
+p.add_argument("--art", choices=["rund", "eckig"], default="rund")
+p.add_argument("--schnell", action="store_true")
+p.add_argument("--output", "-o", help="output file")
+if __name__ == "__main__":
+    a = p.parse_args()
+    print("ARGS", vars(a))
+    open("konfig.txt", "w").write("meins")
+'''
+
+
+@pytest.fixture
+def platform(tmp_path, monkeypatch):
+    monkeypatch.setenv("TABDESK_FILES", str(tmp_path / "TabDesk"))
+    monkeypatch.setenv("TABDESK_STATE", str(tmp_path / "state"))
+    return DirectPlatform(tmp_path)
+
+
+@pytest.fixture
+def github(tmp_path, parts):
+    """Lokaler Ersatz für GitHub."""
+    programs = parts["programs"]
+    programs.github, programs.fetch, programs.peek = str(tmp_path / "github"), lambda url: None, lambda url: None
+
+    def commit(files, name="demo"):
+        folder = tmp_path / "github/ich" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        for file, text in files.items():
+            (folder / file).parent.mkdir(parents=True, exist_ok=True)
+            (folder / file).write_text(text)
+        git = ["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "x"], check=True)
+        return f"https://github.com/ich/{name}"
+
+    return commit
+
+
+def wait(runner, run_id):
+    run = runner.get(run_id)
+    assert run.done.wait(60)
+    return run
+
+
+def install(client, parts, url, start=0, apt=()):
+    plan = client.job(client.post("/api/programs/inspect", url=url))
+    assert plan["state"] == "done", plan
+    plan = plan["result"]
+    response = client.post("/api/programs/install", plan=plan["plan"], start=start, apt=list(apt))
+    assert response.status_code == 200, response.json
+    return plan, wait(parts["runner"], response.json["id"])
+
+
+# --- Links ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("https://github.com/psf/black", ("psf", "black", "")), ("github.com/psf/black.git", ("psf", "black", "")), (" https://www.github.com/a/b.c/tree/main/x ", ("a", "b.c", "main")),
+    ("https://github.com/a/b?tab=readme", ("a", "b", "")), ("https://github.com/a/b#x", ("a", "b", "")), ("git@github.com:a/b.git", ("a", "b", "")),
+])
+def test_repo_links(text, expected):
+    assert parse_repo(text) == expected
+
+
+@pytest.mark.parametrize("text", ["", None, "https://gitlab.com/a/b", "https://github.com/a", "https://github.com/-x/y", "https://github.com/a/..", "https://evil.com/github.com/a/b", "https://github.com/a/b;rm -rf", "--upload-pack=x"])
+def test_bad_repo_links(text):
+    with pytest.raises(UserError):
+        parse_repo(text)
+
+
+# --- Formulare ----------------------------------------------------------------------------
+
+
+def by_id(fields):
+    return {f["id"]: f for f in fields}
+
+
+def test_argparse_form():
+    fields = by_id(forms.from_python(DEMO))
+    assert list(fields) == ["bild", "--groesse", "--art", "--schnell", "--output"]
+    assert fields["bild"]["type"] == "file" and fields["bild"]["required"] and "jpg" in fields["bild"]["accept"]
+    assert fields["--groesse"]["type"] == "number" and fields["--groesse"]["default"] == "10"
+    assert fields["--art"]["choices"] == ["rund", "eckig"]
+    assert fields["--schnell"]["type"] == "switch"
+    assert fields["--output"]["type"] == "save"
+
+
+def test_argparse_subcommands_and_lists():
+    fields = forms.from_python('''
+import argparse
+MODES = ("a", "b")
+parser = argparse.ArgumentParser()
+parser.add_argument("-v", "--verbose", action="count")
+sub = parser.add_subparsers(dest="cmd")
+one = sub.add_parser("eins")
+one.add_argument("files", nargs="+")
+two = sub.add_parser("zwei")
+group = two.add_argument_group("x")
+group.add_argument("--mode", choices=MODES)
+group.add_argument("--out-dir")
+''')
+    got = by_id(fields)
+    assert got["--verbose"]["command"] is None
+    assert got["eins.files"]["type"] == "files" and got["eins.files"]["command"] == "eins"
+    assert got["zwei.--mode"]["choices"] == ["a", "b"]
+    assert got["zwei.--out-dir"]["type"] == "folder"
+
+
+def test_click_and_typer_forms():
+    fields = by_id(forms.from_python('''
+import click
+@click.command()
+@click.argument("src", type=click.Path(exists=True), nargs=-1)
+@click.option("--format", "-f", type=click.Choice(["png", "jpg"]), default="png", help="Format")
+@click.option("--color/--no-color", default=True)
+@click.option("--count", default=3)
+def main(src, format, color, count): pass
+'''))
+    assert fields["src"]["type"] == "files" and fields["src"]["command"] is None
+    assert fields["--format"]["choices"] == ["png", "jpg"] and fields["--format"]["default"] == "png"
+    assert fields["--no-color"]["type"] == "switch" and fields["--count"]["type"] == "number"
+    fields = by_id(forms.from_python('''
+import typer
+from typing import Annotated
+app = typer.Typer()
+@app.command()
+def main(bild: Path, breite: int = 5, laut: bool = False, ziel: Annotated[Path, typer.Option("--ziel", help="output folder")] = None): pass
+'''))
+    assert fields["bild"]["type"] == "file" and fields["bild"]["required"]
+    assert fields["--breite"]["type"] == "number" and fields["--laut"]["type"] == "switch"
+    assert fields["--ziel"]["type"] == "folder"
+
+
+def test_form_from_help_text():
+    fields = by_id(forms.from_help('''usage: x [-h] [--size N] FILE
+
+positional arguments:
+  file                  input file
+
+options:
+  -h, --help            show this help message and exit
+  -s SIZE, --size SIZE  size of the
+                        thing (default: 5)
+  --mode {a,b}          mode
+  --fast                be fast
+'''))
+    assert set(fields) == {"file", "--size", "--mode", "--fast"}
+    assert fields["file"]["type"] == "file" and fields["--fast"]["type"] == "switch"
+    assert fields["--mode"]["choices"] == ["a", "b"]
+
+
+def test_optparse_form():
+    fields = by_id(forms.from_python('''
+import optparse
+p = optparse.OptionParser(usage="%prog [OPTIONS] URL [URL...]")
+p.add_option("-f", "--format", help="Format")
+p.add_option("-r", "--retries", type="int", default=3)
+p.add_option("--alt", help=optparse.SUPPRESS_HELP)
+'''))
+    assert list(fields) == ["url", "--format", "--retries"] and fields["url"]["multiple"] == "once"
+    assert forms.from_python("import optparse\np = optparse.OptionParser(usage='%prog [options] [data]')\np.add_option('--x')")[0]["multiple"] is None
+    assert fields["url"]["label"] == "URL" and fields["url"]["flag"] is None and fields["--retries"]["type"] == "number"
+
+
+def test_readme_examples_only_for_this_program():
+    text = "```\npython andere.py --falsch 1\npython main.py --input a.jpg --fast\n```"
+    assert [f["id"] for f in forms.from_readme(text, "main.py")] == ["--input", "--fast"]
+
+
+def test_forms_survive_nonsense():
+    for text in ("def (", "\0", "import argparse\np.add_argument(*x, **y)", "add_argument"):
+        assert forms.from_python(text) == []
+
+
+# --- Erkennen ----------------------------------------------------------------------------------
+
+
+def project(tmp_path, files):
+    root = tmp_path / "projekt"
+    shutil.rmtree(root, ignore_errors=True)
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    return root
+
+
+def pypi(**packages):
+    """name=[(Version, [Dateien])]"""
+    def fetch(url):
+        name = url.split("/")[-2]
+        if name not in packages:
+            return 404
+        return {"releases": {v: [{"filename": f, "size": 5} for f in files] for v, files in packages[name].items()}}
+    return fetch
+
+
+def check(root, fetch=lambda url: None, release=None, name="demo", python="3.13"):
+    return analyze.analyze(root, name, fetch=fetch, python=python, arch="aarch64", release=release)
+
+
+def test_python_packages_for_arm(tmp_path):
+    fetch = pypi(
+        good={"1.0": ["good-1.0-cp313-cp313-manylinux_2_17_aarch64.whl"], "2.0": ["good-2.0-cp313-cp313-win_amd64.whl"]},
+        pure={"1.0": ["pure-1.0-py3-none-any.whl"]}, abi={"1.0": ["abi-1.0-cp38-abi3-manylinux2014_aarch64.whl"]},
+        source={"1.0": ["source-1.0.tar.gz"]}, intel={"1.0": ["intel-1.0-cp313-cp313-manylinux_2_17_x86_64.whl"]}, musl={"1.0": ["musl-1.0-cp313-cp313-musllinux_1_1_aarch64.whl"]},
+    )
+    root = project(tmp_path, {"main.py": "import tkinter", "requirements.txt": "good==1.0\npure  # x\nabi\nsource\nintel\nmusl\nfehlt\npywin32; sys_platform == 'win32'\n-r mehr.txt\n", "mehr.txt": "pytesseract\n"})
+    plan = check(root, fetch)
+    states = {p["name"]: p["state"] for p in plan["packages"]}
+    assert states == {"good": "ok", "pure": "ok", "abi": "ok", "source": "build", "intel": "blocked", "musl": "blocked", "fehlt": "blocked", "pytesseract": "blocked"}
+    apt = {a["name"] for a in plan["apt"]}
+    assert {"build-essential", "tesseract-ocr", "python3-tk"} <= apt
+    assert plan["gui"] == "Tkinter" and any("intel" in b and "ARM64" in b for b in plan["blockers"])
+
+
+def test_python_version_and_scripts(tmp_path):
+    root = project(tmp_path, {"pyproject.toml": '[project]\nname="demo"\nrequires-python=">=3.14"\ndependencies=[]\n[project.scripts]\ndemo="demo.cli:main"\n', "demo/__init__.py": "", "demo/cli.py": DEMO, "demo/__main__.py": ""})
+    plan = check(root)
+    assert "Python >=3.14" in plan["blockers"][0]
+    assert plan["starts"][0]["argv"] == ["{venv}/bin/demo"] and len(plan["starts"][0]["fields"]) == 5
+    assert plan["starts"][1]["argv"] == ["{venv}/bin/python", "-m", "demo"]
+
+
+def test_guessed_packages_only_known_names(tmp_path):
+    plan = check(project(tmp_path, {"x.py": "import PIL, os, komisch\nimport helfer", "helfer.py": ""}))
+    assert plan["install"]["names"] == ["pillow"]
+    assert any("komisch" in n and "helfer" not in n for n in plan["notes"])
+
+
+@pytest.mark.parametrize("names,arch_ok", [
+    (["app-linux-arm64.tar.gz", "app-linux-amd64.tar.gz", "app-darwin-arm64.tar.gz", "app-linux-arm64.tar.gz.sha256"], True),
+    (["app_Linux_x86_64.tar.gz"], False), (["setup.exe"], False), (["app_1_arm64.deb"], False),
+])
+def test_release_choice(tmp_path, names, arch_ok):
+    release = {"tag_name": "v1", "assets": [{"name": n, "browser_download_url": "https://x/" + n, "size": 1} for n in names]}
+    plan = check(project(tmp_path, {"Cargo.toml": "", "src/main.rs": ""}), release=release)
+    assert (plan["kind"] == "binary") == arch_ok
+    if arch_ok:
+        assert plan["install"]["name"] == "app-linux-arm64.tar.gz"
+    else:
+        assert plan["blockers"]
+
+
+@pytest.mark.parametrize("files,word", [({"a.sln": ""}, "Windows"), ({"Dockerfile": ""}, "Docker"), ({"README.md": "x"}, "nichts"), ({"go.mod": ""}, "nicht nachsehen"), ({"n.ipynb": "{}"}, "Jupyter")])
+def test_clear_no(tmp_path, files, word):
+    plan = check(project(tmp_path, files))
+    assert plan["kind"] is None and word in plan["blockers"][0]
+
+
+def test_developer_tools_and_apt_names(tmp_path):
+    root = project(tmp_path, {
+        "setup.py": 'from setuptools import setup\nsetup(install_requires=["pydub"], entry_points={"console_scripts": ["demo = demo:main"]})', "demo.py": "def main(): pass",
+        "requirements.txt": "flake8", "README.md": "```\nsudo apt install sox gibtsnicht demo\n➜ apt install vim\n```",
+    })
+    plan = analyze.analyze(root, "demo", fetch=lambda url: None, python="3.13", arch="aarch64", apt_names={"ffmpeg", "sox", "vim", "demo"})
+    assert [p["name"] for p in plan["packages"]] == ["pydub"] and plan["install"]["requirements"] == ""
+    assert [a["name"] for a in plan["apt"]] == ["ffmpeg", "sox"]
+    assert any("gibtsnicht" in n for n in plan["notes"])
+
+
+def test_poetry_and_extras(tmp_path):
+    root = project(tmp_path, {"demo/cli.py": "", "demo/__init__.py": "", "pyproject.toml": """
+[tool.poetry]
+name = "demo"
+[tool.poetry.scripts]
+demo = "demo.cli:main"
+[tool.poetry.dependencies]
+python = "^3.10"
+rich = "^13.2"
+tiny = "^0.3.1"
+near = "~1.4"
+gpu = {version = "*", optional = true}
+click = {version = "^8.5", optional = true}
+[tool.poetry.extras]
+cli = ["click"]
+gpu = ["gpu"]
+"""})
+    plan = check(root)
+    assert {p["name"]: p["spec"] for p in plan["packages"]} == {"rich": "<14,>=13.2", "tiny": "<0.4,>=0.3.1", "near": "<1.5,>=1.4", "click": "<9,>=8.5"}
+    assert plan["install"]["extras"] == ["cli"] and plan["blockers"] == []
+
+
+def test_pure_source_packages_need_no_compiler():
+    from packaging.requirements import Requirement
+    fetch = pypi(a={"1": ["a-1.tar.gz"]})
+    for names, state in ((["a/x.py"], "ok"), (["a/x.c"], "build"), (None, "build")):
+        assert analyze.check_package(Requirement("a"), fetch, "3.13", "aarch64", lambda url: names)["state"] == state
+
+
+def test_node_and_shell(tmp_path):
+    plan = check(project(tmp_path, {"package.json": json.dumps({"name": "x", "bin": {"x": "./cli.js"}, "dependencies": {"a": "1"}}), "cli.js": ""}))
+    assert plan["kind"] == "node" and plan["starts"][0]["argv"] == ["node", "{code}/cli.js"]
+    plan = check(project(tmp_path, {"demo.sh": "echo", "install.sh": ""}))
+    assert plan["kind"] == "script" and [s["file"] for s in plan["starts"]] == ["demo.sh"]
+
+
+def test_analysis_never_leaves_project(tmp_path):
+    (tmp_path / "geheim.txt").write_text("requests")
+    root = project(tmp_path, {"main.py": ""})
+    (root / "requirements.txt").symlink_to(tmp_path / "geheim.txt")
+    assert check(root)["packages"] == []
+
+
+# --- Installieren, starten, aktualisieren, entfernen --------------------------------------------------
+
+
+def test_whole_life(client, parts, github, root, tmp_path):
+    url = github({"main.py": DEMO, "README.md": "x"})
+    plan, run = install(client, parts, url)
+    assert run.state == "done", bytes(run.data).decode()
+    assert plan["source"] == url and plan["fields"] == []
+    program = client.get("/api/programs/demo").json
+    assert program["command"] == "python main.py" and len(program["fields"]) == 5
+    assert client.job(client.post("/api/programs/inspect", url=url))["error"]["code"] == "installed"
+
+    (root / "Bilder/a; touch x $(id).png").write_text("")
+    missing = client.post("/api/programs/demo/start", values={}, extra="")
+    assert missing.status_code == 400 and missing.json["field"] == "bild"
+    values = {"bild": ["/Bilder/a; touch x $(id).png"], "--groesse": "7", "--art": "eckig", "--schnell": True, "--output": {"folder": "/Ergebnisse", "name": "neu.png"}}
+    started = client.post("/api/programs/demo/start", values=values, extra="")
+    run = wait(parts["runner"], started.json["id"])
+    text = bytes(run.data).decode()
+    assert run.state == "done" and "a; touch x $(id).png" in text and "'groesse': 7" in text and "'schnell': True" in text and "/Ergebnisse/neu.png" in text
+    assert client.get("/api/programs/demo").json["values"]["--groesse"] == "7"
+    assert run.summary()["files"] == 1
+    assert client.job(client.post(f"/api/runs/{run.id}/save-files"))["result"][1] == 1
+    assert (root / "Ergebnisse/demo/konfig.txt").read_text() == "meins"
+    log = client.get("/api/logs/demo").json["logs"][0]
+    assert "ARGS" in client.get(f"/api/logs/demo/{log['log']}").json["text"]
+
+    # Aktualisieren: nichts Neues, dann Neues. Eigene Dateien und Eingaben bleiben.
+    assert client.job(client.post("/api/programs/inspect", update="demo"))["result"] == {"current": True}
+    github({"main.py": DEMO + "    print('NEU')\n"})
+    plan = client.job(client.post("/api/programs/inspect", update="demo"))["result"]
+    run = wait(parts["runner"], client.post("/api/programs/install", plan=plan["plan"], start=0, apt=[]).json["id"])
+    assert run.state == "done"
+    new = client.get("/api/programs/demo").json
+    assert new["version"] != program["version"] and new["values"]["--groesse"] == "7"
+    assert [p.name for p in (tmp_path / "programme/demo").iterdir()] == [new["version"]]
+    assert (tmp_path / "programme/demo" / new["version"] / "code/konfig.txt").read_text() == "meins"
+
+    assert client.post("/api/programs/demo/uninstall").status_code == 400
+    assert client.job(client.post("/api/programs/demo/uninstall", confirm=True, keep=True))["state"] == "done"
+    assert not (tmp_path / "programme/demo").exists()
+    assert client.get("/api/programs/demo").status_code == 404
+
+
+def test_failed_install_leaves_nothing(client, parts, github, tmp_path):
+    url = github({"main.py": "", "requirements.txt": "./gibt-es-nicht\n"})
+    _, run = install(client, parts, url)
+    assert run.state == "error"
+    assert client.get("/api/programs").json["programs"] == []
+    assert not (tmp_path / "programme/demo").exists()
+
+
+def test_failed_update_keeps_old(client, parts, github, tmp_path):
+    install(client, parts, github({"main.py": "print('ALT')"}))
+    github({"requirements.txt": "./gibt-es-nicht\n"})
+    plan = client.job(client.post("/api/programs/inspect", update="demo"))["result"]
+    run = wait(parts["runner"], client.post("/api/programs/install", plan=plan["plan"], start=0, apt=[]).json["id"])
+    assert run.state == "error"
+    run = wait(parts["runner"], client.post("/api/programs/demo/start").json["id"])
+    assert b"ALT" in run.data
+
+
+def test_discard_and_clean_up(client, parts, github, tmp_path):
+    plan = client.job(client.post("/api/programs/inspect", url=github({"main.py": ""})))["result"]
+    folder = tmp_path / "programme/demo"
+    parts["programs"].clean_up()
+    assert folder.exists()
+    assert client.post("/api/programs/discard", plan=plan["plan"]).status_code == 200
+    assert not folder.exists()
+    (folder / "v-00000000/code").mkdir(parents=True)
+    parts["programs"].clean_up()
+    assert not folder.exists()
+
+
+def test_version_from_git_tags(client, parts, github, tmp_path):
+    github({"main.py": "", "setup.cfg": "[metadata]\nversion = setuptools_scm"})
+    source = tmp_path / "github/ich/demo"
+    for tag in ("v1.9.0", "v1.10.0", "v2.0.0rc1", "unsinn"):
+        subprocess.run(["git", "-C", str(source), "tag", tag], check=True)
+    url = github({"b.py": ""})
+    plan = client.job(client.post("/api/programs/inspect", url=url))["result"]
+    code = tmp_path / "programme/demo" / plan["version"] / "code"
+    assert subprocess.check_output(["git", "-C", str(code), "tag"], text=True).split() == ["v1.10.0"]
+
+
+def test_missing_repo(client, github):
+    job = client.job(client.post("/api/programs/inspect", url="https://github.com/ich/fehlt"))
+    assert job["state"] == "error" and "gibt es nicht" in job["error"]["error"]
+
+
+def test_binary_release(client, parts, github, tmp_path, monkeypatch, platform):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        archive.add(shutil.which("true"), "demo-1/demo")
+    machine = platform.arch()
+    release = {"tag_name": "v1", "assets": [{"name": f"demo-linux-{machine}.tar.gz", "browser_download_url": "https://x/y", "size": 1, "digest": "sha256:falsch"}]}
+    parts["programs"].fetch = lambda url: release if url.endswith("latest") else None
+    monkeypatch.setattr(web, "open_url", lambda url, *a: io.BufferedReader(io.BytesIO(buffer.getvalue())))
+    url = github({"go.mod": ""})
+    assert install(client, parts, url)[1].state == "error"
+    release["assets"][0]["digest"] = ""
+    _, run = install(client, parts, url)
+    assert run.state == "done", bytes(run.data).decode()
+    assert client.get("/api/programs/demo").json["binary"] == "demo-1/demo"
+    assert wait(parts["runner"], client.post("/api/programs/demo/start").json["id"]).state == "done"
+
+
+def test_edit_form_and_command(client, parts, github):
+    install(client, parts, github({"main.py": "import sys; print('ARGS', sys.argv[1:])"}))
+    fields = [{"label": "Text", "type": "text"}, {"label": "Tempo", "flag": "--tempo", "type": "choice", "choices": ["1", "2"]}, {"label": "Neg", "flag": "--neg", "type": "number"}]
+    response = client.http.put("/api/programs/demo", json={"fields": fields, "name": "Mein Demo"}, headers=client.headers)
+    assert response.status_code == 200, response.json
+    run = client.post("/api/programs/demo/start", values={"Text": "-x y", "--tempo": "2", "--neg": "-1,5"}, extra="--mehr 'a b'").json
+    text = bytes(wait(parts["runner"], run["id"]).data).decode()
+    assert "['--mehr', 'a b', '--tempo', '2', '--neg=-1.5', '--', '-x y']" in text
+    for bad in ({"fields": [{"label": "x", "flag": "--a b", "type": "text"}]}, {"fields": [{"label": "x", "type": "switch"}]}, {"command": "'"}, {"command": ""}, {"name": "a/b"}):
+        assert client.http.put("/api/programs/demo", json=bad, headers=client.headers).status_code == 400
+    client.http.put("/api/programs/demo", json={"command": "python main.py fest", "fields": []}, headers=client.headers)
+    run = client.post("/api/programs/demo/start").json
+    assert b"['fest']" in wait(parts["runner"], run["id"]).data
+
+
+def test_paths_outside_are_refused(client, parts, github):
+    install(client, parts, github({"main.py": DEMO}))
+    for path in ("/../../etc/passwd", "/etc/passwd", "etc/passwd", "/Bilder"):
+        assert client.post("/api/programs/demo/start", values={"bild": [path]}).status_code >= 400
+    for pid in ("..", "%2e%2e", "Demo", "a/b"):
+        assert client.get(f"/api/programs/{pid}").status_code == 404
+    assert client.get("/api/logs/demo/..%2f..%2ftoken").status_code == 404
+
+
+def test_suitable_programs(client, parts, github):
+    install(client, parts, github({"main.py": DEMO}))
+    assert client.get("/api/suitable", name="x.JPG").json["programs"][0]["field"] == "bild"
+    assert client.get("/api/suitable", name="x.mp3").json["programs"] == []
+
+
+def test_gui_programs_wait_for_phase_3(client, parts, github):
+    install(client, parts, github({"main.py": "import tkinter"}))
+    assert client.post("/api/programs/demo/start").json["code"] == "gui"
+    client.http.put("/api/programs/demo", json={"gui": False}, headers=client.headers)
+    assert client.post("/api/programs/demo/start").status_code == 200
+
+
+# --- Ausführen ------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def runner(tmp_path):
+    runner = Runner(tmp_path / "logs", 8765)
+    yield runner
+    runner.stop_all()
+
+
+def shell(runner, script, **kw):
+    return runner.start(Run("Test", kw.pop("kind", "program"), [Step("x", ["bash", "-c", script])], **kw))
+
+
+def until(condition, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_input_size_and_exit_code(runner):
+    run = shell(runner, 'read -p "Pfad? " x; echo "=$x="; stty size; exit 3')
+    assert until(lambda: b"Pfad?" in run.data)
+    runner.resize(run.id, 33, 99)
+    runner.send(run.id, "/TabDesk/ä b.txt\r")
+    assert run.done.wait(5)
+    assert "=/TabDesk/ä b.txt=" in bytes(run.data).decode() and b"33 99" in run.data
+    assert run.state == "error" and run.code == 3
+    with pytest.raises(UserError):
+        runner.send(run.id, "x")
+
+
+def test_stop_kills_whole_tree(runner):
+    # Ignoriert SIGTERM, löst sich ab und löscht seine Umgebung.
+    run = shell(runner, "trap '' TERM; (setsid sleep 301 &) ; env -i sleep 302 & sleep 303")
+    assert until(lambda: len(procs.by_run().get(run.id, [])) >= 3)
+    pids = [p.pid for p in procs.by_run()[run.id]]
+    runner.stop(run.id, wait=True)
+    assert run.state == "stopped" and not any(psutil.pid_exists(p) and psutil.Process(p).status() != "zombie" for p in pids)
+
+
+def test_stop_right_after_start(runner):
+    runs = [shell(runner, "sleep 306") for _ in range(5)]
+    for run in runs:
+        runner.stop(run.id)
+    assert all(run.done.wait(10) for run in runs) and {r.state for r in runs} == {"stopped"}
+    assert not any(run.id in procs.by_run() for run in runs)
+
+
+def test_background_children_end_with_program(runner):
+    run = shell(runner, "setsid sleep 304 & echo fertig")
+    assert run.done.wait(10) and not procs.by_run().get(run.id)
+
+
+def test_usage(runner):
+    run = shell(runner, "while :; do :; done")
+    assert until(lambda: run.id in procs.by_run())
+    runner.meter.sample()
+    time.sleep(1.6)
+    usage = runner.meter.sample()[run.id]
+    assert usage["ram"] > 0 and usage["cpu"] > 5
+
+
+def test_unreadable_values_are_none(monkeypatch):
+    def denied(*args, **kw):
+        raise PermissionError
+    monkeypatch.setattr(psutil, "virtual_memory", denied)
+    monkeypatch.setattr("builtins.open", denied)
+    assert procs.system() == {"ram": None, "cpu": None}
+
+
+def test_poll(runner):
+    run = shell(runner, "echo eins; sleep 0.4; echo zwei; sleep 30")
+    assert until(lambda: b"eins" in run.data)
+    first = runner.poll({run.id: 0}, None)
+    offset = first["out"][run.id]["to"]
+    begin = time.monotonic()
+    second = runner.poll({run.id: offset}, first["rev"])
+    assert second["out"][run.id]["from"] == offset and time.monotonic() - begin < 3
+    assert runner.poll({"weg": 0}, second["rev"])["gone"] == ["weg"]
+    assert runner.poll({run.id: run.total}, runner.rev, timeout=0.1)["out"] == {}
+
+
+def test_web_address_and_log_limits(runner, monkeypatch):
+    monkeypatch.setattr("tabdesk.runner.MAX_LOG", 5000)
+    run = shell(runner, "echo 'Running on http://0.0.0.0:7860/ (Press)'; head -c 2000000 /dev/zero | tr '\\0' x")
+    assert run.done.wait(20) and run.url == "http://127.0.0.1:7860/"
+    assert len(run.data) <= 700_000 and run.total >= 2_000_000
+    assert run.logfile.stat().st_size < 6000
+    own = shell(runner, "echo 'http://127.0.0.1:8765/ x'")
+    assert own.done.wait(5) and own.url is None
+
+
+def test_restart_and_recover(runner):
+    def again():
+        return shell(runner, "sleep 305", program="p", again=again)
+    run = again()
+    new = runner.restart(run.id)
+    assert run.state == "stopped" and new.state == "running"
+    assert until(lambda: new.id in procs.by_run())
+    # Neuer Server nach einem Absturz räumt auf.
+    after = Runner(runner.logs)
+    after.recover()
+    assert not procs.by_run().get(new.id)
+    assert after.list_logs("p")[0]["state"] == "lost" or new.done.wait(5)
+
+
+# --- Downloads -------------------------------------------------------------------------------------------
+
+
+class Response(io.BytesIO):
+    def __init__(self, data, url="https://x.de/a.pdf", **headers):
+        super().__init__(data)
+        from email.message import Message
+        self.url, self.headers = url, Message()
+        for key, value in headers.items():
+            self.headers[key.replace("_", "-")] = value
+
+
+def test_download(client, root, monkeypatch):
+    answer = {}
+    monkeypatch.setattr(web, "open_url", lambda url, *a: answer["r"])
+    answer["r"] = Response(b"abc", Content_Length="3", Content_Type="application/pdf", Content_Disposition="attachment; filename*=UTF-8''..%2F%C3%BCber.pdf")
+    job = client.job(client.post("/api/downloads", url="https://x.de/a"))
+    assert job["result"] == "/Downloads/über.pdf" and (root / "Downloads/über.pdf").read_bytes() == b"abc"
+    assert client.get("/api/downloads").json["jobs"][0]["title"] == "über.pdf"
+    answer["r"] = Response(b"abc", Content_Length="30")
+    assert "unterbrochen" in client.job(client.post("/api/downloads", url="x.de/a.pdf"))["error"]["error"]
+    answer["r"] = Response(b"<html>", url="https://x.de/seite", Content_Type="text/html")
+    assert "Webseite" in client.job(client.post("/api/downloads", url="x.de/seite"))["error"]["error"]
+    assert sorted(p.name for p in (root / "Downloads").iterdir()) == ["über.pdf"]
+
+
+def test_download_names_lose_folders(monkeypatch):
+    monkeypatch.setattr("email.message.Message.get_filename", lambda self: "../../.bashrc/..\\x:y.pdf")
+    assert web.file_name("https://x.de/a", "attachment", "") == "x_y.pdf"
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://x.de/a", "", "javascript:alert(1)", "https://", "https://x.de/\nb"])
+def test_bad_download_links(client, url):
+    assert client.post("/api/downloads", url=url).json["code"] == "bad_url"
+
+
+def test_github_links(client):
+    assert client.post("/api/downloads", url="https://github.com/a/b").json["code"] == "repo"
+    assert web.check_url("https://github.com/a/b/blob/main/x.pdf") == "https://github.com/a/b/raw/main/x.pdf"

@@ -1,4 +1,4 @@
-const number = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
+const numbers = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
 const dateTime = new Intl.DateTimeFormat('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
 const collator = new Intl.Collator('de', { numeric: true, sensitivity: 'base' });
 
@@ -7,7 +7,7 @@ export function size(bytes) {
   const units = ['Byte', 'KB', 'MB', 'GB', 'TB'];
   let i = 0;
   while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
-  return `${number.format(i < 2 ? Math.round(bytes) : bytes)} ${units[i]}`;
+  return `${numbers.format(i < 2 ? Math.round(bytes) : bytes)} ${units[i]}`;
 }
 export const date = (seconds) => dateTime.format(new Date(seconds * 1000));
 export const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -21,3 +21,4 @@ const KINDS = {
   document: 'Dokument', code: 'Quelltext', text: 'Text', file: 'Datei',
 };
 export const kind = (k) => KINDS[k] || 'Datei';
+export const number = (n) => numbers.format(n);

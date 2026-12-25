@@ -39,7 +39,8 @@ async function finger(page) {
 
 test('Anmeldung entfernt den Startcode aus der Adresse', false, async (p) => {
   assert.equal(new URL(p.url()).hash, '');
-  assert.equal(await p.locator('.desk-icon').count(), 5);
+  assert.equal(await p.locator('.desk-icon').count(), 8);
+  await shot(p, 'schreibtisch');
   await p.reload();
   await p.locator('.start').waitFor();
 });
@@ -246,28 +247,178 @@ test('Finger: Mehrfachauswahl', true, async (p) => {
   await shot(p, 'touch-auswahl');
 });
 
-test('Auswahlfenster: Datei antippen übergibt den Pfad', true, async (p) => {
-  await p.locator('.desk-icon', { hasText: 'Auswahl testen' }).tap();
-  const row = (label) => p.locator('.form-row', { hasText: label });
-  await row('Ein Bild').getByRole('button').tap();
+// Installiert das Beispielprogramm und lässt sein Fenster offen.
+async function installDemo(p) {
+  await p.locator('.desk-icon', { hasText: /^Programme$/ }).click();
+  const store = win(p, 'Programme');
+  await store.getByLabel('Link zum GitHub-Projekt').fill('https://github.com/ich/bild-info');
+  await store.getByRole('button', { name: 'Prüfen' }).click();
+  await store.getByRole('button', { name: 'Installieren', exact: true }).waitFor();
+  await shot(p, 'pruefung');
+  await store.getByRole('button', { name: 'Installieren', exact: true }).click();
+  await win(p, 'bild-info').getByRole('button', { name: 'Starten' }).waitFor({ timeout: 30000 });
+}
+const field = (p, label) => p.locator('.field', { has: p.locator('strong', { hasText: label }) });
+const termText = (p) => p.locator('.window.active .xterm-rows');
+
+test('Programm: prüfen, installieren, Datei antippen, starten, stoppen, anpassen, entfernen', true, async (p, root) => {
+  await p.locator('.desk-icon', { hasText: /^Programme$/ }).tap();
+  await p.getByLabel('Link zum GitHub-Projekt').fill('https://github.com/ich/fehlt');
+  await p.getByRole('button', { name: 'Prüfen' }).tap();
+  await p.locator('.dialog', { hasText: 'Dieses Projekt gibt es nicht' }).getByRole('button', { name: 'Verstanden' }).tap();
+  await win(p, 'Programme').getByRole('button', { name: 'Schließen' }).tap();
+  await installDemo(p);
+  await p.locator('.desk-icon', { hasText: 'bild-info' }).waitFor({ state: 'attached' });
+  const w = win(p, 'bild-info').filter({ has: p.locator('.program-page') });
+  await w.getByRole('button', { name: 'Starten' }).tap();
+  await w.locator('.field-error', { hasText: 'fehlt noch' }).waitFor();
+  await field(p, 'Bild').getByRole('button', { name: 'Datei auswählen' }).tap();
   await p.locator('.pick .side-item', { hasText: 'Dokumente' }).tap();
   await p.locator('.pick .fm-empty', { hasText: 'keine passenden Dateien' }).waitFor();
   await p.locator('.pick .side-item', { hasText: 'Bilder' }).tap();
   await item(p, 'Foto 1.jpg').waitFor();
   await shot(p, 'auswahlfenster');
   await item(p, 'Foto 1.jpg').tap();
-  await row('Ein Bild').locator('code', { hasText: '/TabDesk/Bilder/Foto 1.jpg' }).waitFor();
-  await row('Mehrere Dateien').getByRole('button').tap();
-  await item(p, 'Foto 1.jpg').tap(); await item(p, 'Foto 2.jpg').tap();
-  await p.getByRole('button', { name: '2 Dateien auswählen' }).tap();
-  await row('Mehrere Dateien').locator('code').nth(1).waitFor();
-  await row('Ein Ordner').getByRole('button').tap();
+  await w.locator('.chip', { hasText: 'Foto 1.jpg' }).waitFor();
+  await field(p, 'Art').locator('select').selectOption('lang');
+  await field(p, 'Warten').locator('input').tap();
+  await shot(p, 'formular');
+  await w.getByRole('button', { name: 'Starten' }).tap();
+  await termText(p).getByText('Bilder/Foto 1.jpg True lang').waitFor();
+  await p.locator('.window.active').getByRole('button', { name: 'Datei einfügen' }).tap();
   await p.locator('.pick .side-item', { hasText: 'Musik' }).tap();
-  await p.getByRole('button', { name: '„Musik“ auswählen' }).tap();
-  await row('Ein Ordner').locator('code', { hasText: '/TabDesk/Musik' }).waitFor();
-  await row('Eine beliebige').getByRole('button').tap();
-  await p.locator('.pick-foot').getByRole('button', { name: 'Abbrechen' }).tap();
-  await row('Eine beliebige').getByText('Noch nichts ausgewählt').waitFor();
+  await item(p, 'Ton.wav').tap();
+  await p.locator('.window.active').getByRole('button', { name: 'Senden' }).tap();
+  await termText(p).getByText('/Musik/Ton.wav').last().waitFor();
+  await p.locator('.usage', { hasText: 'RAM' }).waitFor();
+  await shot(p, 'terminal-programm');
+  await p.locator('.window.active').getByRole('button', { name: 'Schließen' }).tap();
+  await p.locator('.pin[aria-label="Laufende Programme"]').tap();
+  const runs = win(p, 'Laufende Programme');
+  await runs.locator('.run-row', { hasText: 'Läuft' }).waitFor();
+  await p.waitForTimeout(2200);
+  await shot(p, 'laufende-programme');
+  await runs.getByRole('button', { name: 'bild-info stoppen' }).tap();
+  await runs.locator('.run-row', { hasText: 'Gestoppt' }).waitFor();
+  await runs.locator('.run-row', { hasText: 'Gestoppt' }).locator('.run-open').tap();
+  await p.getByRole('button', { name: /neue Datei in „Ergebnisse“ kopieren/ }).tap();
+  await p.locator('.note', { hasText: '1 Datei ist in „Ergebnisse“' }).waitFor();
+  assert.equal(fs.readFileSync(`${root}/Ergebnisse/bild-info/bericht.txt`, 'utf8'), 'ok');
+  await p.locator('.window.active').getByRole('button', { name: 'Schließen' }).tap();
+  await runs.getByRole('button', { name: 'Schließen' }).tap();
+  // Werte sind gespeichert, Protokolle auch.
+  await w.getByRole('button', { name: 'Protokolle' }).tap();
+  await p.locator('.log-text', { hasText: 'Foto 1.jpg' }).waitFor();
+  await shot(p, 'protokolle');
+  await p.locator('.dialog').getByRole('button', { name: 'Schließen' }).tap();
+  await w.getByRole('button', { name: 'Anpassen' }).tap();
+  await w.getByRole('button', { name: 'Feld hinzufügen' }).tap();
+  await w.locator('.edit-field').last().getByLabel('Name').fill('Notiz');
+  await w.locator('.edit-field').last().getByLabel('Art').selectOption('text');
+  await shot(p, 'anpassen');
+  await w.getByRole('button', { name: 'Speichern' }).tap();
+  await field(p, 'Notiz').waitFor();
+  await w.getByRole('button', { name: 'Aktualisieren' }).tap();
+  await p.locator('.note', { hasText: 'Schon aktuell' }).waitFor();
+  await win(p, 'Programme').getByRole('button', { name: 'Schließen' }).tap();
+  await w.getByRole('button', { name: 'Deinstallieren' }).tap();
+  await p.locator('.dialog').getByRole('button', { name: 'Deinstallieren' }).tap();
+  await p.locator('.desk-icon', { hasText: 'bild-info' }).waitFor({ state: 'detached' });
+  await w.waitFor({ state: 'detached' });
+});
+
+test('Öffnen mit: installiertes Programm bekommt die Datei', false, async (p) => {
+  await installDemo(p);
+  for (const w of await p.locator('.window .close').all()) await w.click({ force: true }).catch(() => {});
+  while (await p.locator('.window').count()) await p.locator('.window.active').getByRole('button', { name: 'Schließen' }).click();
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await go(p, 'Bilder');
+  await item(p, 'Foto 2.jpg').click({ button: 'right' });
+  await menuItem(p, 'Öffnen mit …').click();
+  await p.locator('.dialog .choice', { hasText: 'bild-info' }).click();
+  await p.locator('.chip', { hasText: 'Foto 2.jpg' }).waitFor();
+  const cleanup = p.locator('.program-page').getByRole('button', { name: 'Deinstallieren' });
+  await cleanup.click();
+  await p.locator('.dialog').getByRole('button', { name: 'Deinstallieren' }).click();
+  await p.locator('.desk-icon', { hasText: 'bild-info' }).waitFor({ state: 'detached' });
+});
+
+test('Terminal: tippen, Größe, Strg+C, Datei einfügen, Fenster schließen beendet es', false, async (p, root) => {
+  await p.locator('.desk-icon', { hasText: 'Terminal' }).click();
+  const w = p.locator('.window.active');
+  await w.locator('.xterm-rows').waitFor();
+  await p.waitForTimeout(400);
+  await p.keyboard.type('echo "Summe $((40+2)) $(stty size)"\n');
+  await termText(p).getByText(/^Summe 42 (?!24 80)\d+ \d+/).waitFor();
+  await p.keyboard.type('sleep 500\n');
+  await w.getByRole('button', { name: 'Abbrechen, Strg+C' }).click();
+  await w.getByLabel('Eingabe an das Programm').fill('ls -l');
+  await w.getByRole('button', { name: 'Datei einfügen' }).click();
+  await p.locator('.pick .side-item', { hasText: 'Bilder' }).click();
+  await item(p, 'Foto 1.jpg').dblclick();
+  await p.waitForFunction(() => /^ls -l '.*\/Bilder\/Foto 1\.jpg'$/.test(document.querySelector('.term-input input').value));
+  await p.keyboard.press('Enter');
+  await termText(p).getByText('-rw').first().waitFor();
+  await p.keyboard.press('Shift+Tab');
+  await shot(p, 'terminal');
+  await w.getByRole('button', { name: 'Schließen' }).click();
+  await p.locator('.pin[aria-label="Laufende Programme"]').click();
+  await p.locator('.run-row', { hasText: 'Gestoppt' }).waitFor();
+});
+
+test('Finger: Terminal lässt sich wischen', true, async (p) => {
+  const f = await finger(p);
+  await p.locator('.desk-icon', { hasText: 'Terminal' }).tap();
+  await p.locator('.xterm-rows').waitFor();
+  await p.getByLabel('Eingabe an das Programm').fill('seq 1 300');
+  await p.getByRole('button', { name: 'Senden' }).tap();
+  await termText(p).getByText('300', { exact: true }).waitFor();
+  await f.swipe(p.locator('.term-host'), 250);
+  await termText(p).getByText('300', { exact: true }).waitFor({ state: 'detached' });
+});
+
+test('Download über Link', false, async (p, root) => {
+  const server = require('http').createServer((q, r) => {
+    if (q.url.startsWith('/seite')) { r.setHeader('Content-Type', 'text/html'); r.end('<p>x'); return; }
+    r.setHeader('Content-Length', 6e6);
+    r.write(Buffer.alloc(3e6)); setTimeout(() => r.end(Buffer.alloc(3e6)), q.url.includes('langsam') ? 60000 : 900);
+  }).listen(PORT + 5, '127.0.0.1');
+  try {
+    await p.locator('.desk-icon', { hasText: 'Downloads' }).click();
+    const w = win(p, 'Downloads');
+    const load = async (url) => { await w.getByLabel('Link zur Datei').fill(url); await w.getByRole('button', { name: 'Laden' }).click(); };
+    await load('quatsch');
+    await w.locator('.field-error', { hasText: 'kein gültiger Link' }).waitFor();
+    await load(`http://127.0.0.1:${PORT + 5}/Mein%20Video.bin`);
+    await w.locator('.run-row progress[max]').waitFor();
+    await shot(p, 'downloads');
+    await w.locator('.run-row', { hasText: 'Fertig' }).waitFor();
+    assert.equal(fs.statSync(`${root}/Downloads/Mein Video.bin`).size, 6e6);
+    await load(`http://127.0.0.1:${PORT + 5}/langsam.bin`);
+    await w.locator('.run-row', { hasText: 'langsam' }).getByRole('button', { name: 'Abbrechen' }).click();
+    await load(`http://127.0.0.1:${PORT + 5}/seite`);
+    await w.locator('.run-row', { hasText: 'Webseite, nicht zu einer Datei' }).waitFor();
+    await load('https://github.com/ich/bild-info');
+    await win(p, 'Programme').getByRole('button', { name: 'Installieren', exact: true }).waitFor();
+  } finally { server.closeAllConnections(); server.close(); }
+});
+
+test('Abfragen liegen immer vor den Fenstern', false, async (p) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await p.locator('.desk-icon', { hasText: 'Einstellungen' }).click({ force: true, position: { x: 5, y: 5 } }).catch(() => {});
+  if (!await win(p, 'Einstellungen').count()) { await p.locator('.start').click(); await p.locator('.start-app', { hasText: 'Einstellungen' }).click(); }
+  // Jeder Wechsel hebt das Fenster eine Ebene höher, früher irgendwann über die Abfrage.
+  for (let i = 0; i < 30; i++) await p.locator('.task').nth(i % 2).click();
+  await win(p, 'Einstellungen').getByRole('button', { name: 'Beenden' }).click();
+  const top = await p.locator('.dialog').evaluate((d) => { const b = d.getBoundingClientRect(); return d.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); });
+  assert.ok(top, 'Abfrage ist verdeckt');
+  await shot(p, 'abfrage');
+  await p.locator('.dialog').getByRole('button', { name: 'Abbrechen' }).click();
+  await p.getByRole('button', { name: 'Abendrot' }).click();
+  await shot(p, 'einstellungen');
+  assert.equal(await p.evaluate(() => document.documentElement.dataset.wall), 'abendrot');
+  await p.getByRole('button', { name: 'Lagune' }).click();
+  await p.waitForTimeout(200);
 });
 
 test('Zurück-Geste schließt Menü und geht im Ordner zurück', true, async (p) => {
@@ -300,6 +451,12 @@ test('Hochformat: Fenster füllt den Bildschirm, nichts ragt heraus', true, asyn
   await shot(p, 'einstellungen-dunkel');
   await p.getByRole('button', { name: 'Wie Android' }).tap();
   await p.waitForTimeout(200);
+});
+
+test('Drehen: Fenster bleiben ganz sichtbar', true, async (p) => {
+  await p.locator('.desk-icon', { hasText: 'Hilfe' }).tap();
+  await p.setViewportSize({ width: 876, height: 1400 });
+  await p.waitForFunction(() => { const b = document.querySelector('.window').getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth; });
 });
 
 test('Als App installierbar', false, async (p) => {
@@ -357,7 +514,7 @@ async function startServer() {
   let state;
   const mine = tests.filter((_, i) => i % parts === part - 1);
   for (const { name, touch, run } of mine) {
-    const context = await browser.newContext({ viewport: TABLET, hasTouch: touch, isMobile: touch, locale: 'de-DE', storageState: state });
+    const context = await browser.newContext({ viewport: TABLET, hasTouch: touch, isMobile: touch, locale: 'de-DE', reducedMotion: 'reduce', storageState: state });
     const page = await context.newPage();
     page.setDefaultTimeout(7000);
     const errors = [];

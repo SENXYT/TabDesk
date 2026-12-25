@@ -17,7 +17,7 @@ main() {
   fi
 
   # Nach großen Termux-Updates passt die Python-Umgebung manchmal nicht mehr.
-  if ! "$venv/bin/python" -c 'import flask, psutil' 2>/dev/null; then
+  if ! "$venv/bin/python" -c 'import flask, packaging, psutil' 2>/dev/null; then
     echo "TabDesk repariert seine Python-Umgebung …"
     bash "$dir/install.sh" --nur-python || exit 1
   fi

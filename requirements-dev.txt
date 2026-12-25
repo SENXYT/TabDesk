@@ -2,3 +2,4 @@
 psutil
 pillow
 pytest
+pytest-xdist

@@ -47,6 +47,19 @@ async function call(method, path, { params, body } = {}) {
 
 export const get = (path, params) => call('GET', path, { params });
 export const post = (path, body = {}) => call('POST', path, { body });
+/** Wartet auf Neues von laufenden Programmen. Bricht der Aufrufer ab, kommt null zurück. */
+export async function poll(body, signal) {
+  try {
+    const response = await fetch(`${SERVER}/api/runs/poll`, { method: 'POST', signal, headers: { ...headers(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await response.json();
+    if (!response.ok) throw failed(data, response.status);
+    return data;
+  } catch (error) {
+    if (signal.aborted) return null;
+    if (!(error instanceof ApiError)) events.dispatchEvent(new Event('offline'));
+    throw error;
+  }
+}
 export const put = (path, body) => call('PUT', path, { body });
 export const media = (link) => SERVER + link;
 export const hasToken = () => Boolean(localStorage.getItem(KEY));

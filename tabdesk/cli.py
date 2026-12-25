@@ -9,6 +9,7 @@ import logging
 import logging.handlers
 import os
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -80,11 +81,17 @@ def serve(platform: Platform) -> int:
     server = None
     app = create_app(platform, config.port(), on_shutdown=lambda: server.shutdown())
     server = make_server(config.HOST, config.port(), app, threaded=True, request_handler=QuietHandler)
+
+    def terminate(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, terminate)
     logging.info("TabDesk %s läuft auf %s:%s", __version__, config.HOST, config.port())
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    app.extensions["tabdesk"]["runner"].stop_all()
     logging.info("TabDesk beendet")
     return 0
 
@@ -139,7 +146,7 @@ def stop(platform: Platform, auth: Auth, quiet: bool = False) -> int:
             say("TabDesk läuft gerade nicht.")
         return 0
     request("POST", "/api/shutdown", auth.token)
-    for _ in range(50):
+    for _ in range(250):  # laufende Programme brauchen etwas Zeit
         if not port_used():
             break
         time.sleep(0.1)
