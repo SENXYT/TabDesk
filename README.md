@@ -1,1 +1,110 @@
 # TabDesk
+
+Eine Desktop-Oberfläche für dein Android-Tablet: Fenster, Taskleiste, Startmenü und ein Dateimanager, alles per Finger, S Pen, Maus oder Tastatur. Gebaut für das Samsung Galaxy Tab S10+ mit Termux und Debian, ohne Root.
+
+**Stand: Phase 1 von 3.** Fertig sind Installation, Desktop, Dateimanager und Auswahlfenster. Programme installieren und starten kommt in Phase 2, Programme mit eigenem Fenster in Phase 3.
+
+## Wichtig zur Sicherheit
+
+**proot ist keine Sandbox.** Programme laufen später in Debian über proot. Das hält Ordnung, sperrt aber nichts ein: Ein bösartiges Programm könnte auf alles zugreifen, was Termux darf, auch auf deine Fotos und Dateien. Installiere nur Programme, denen du vertraust.
+
+## Installation
+
+### 1. Termux und Termux:Widget installieren
+
+Beide Apps müssen **aus derselben Quelle** kommen. Android prüft die Unterschrift der Apps, gemischt arbeiten sie nicht zusammen. Nimm entweder F-Droid oder GitHub, nicht den Play Store.
+
+| Quelle | Termux | Termux:Widget |
+|---|---|---|
+| F-Droid | [Termux](https://f-droid.org/packages/com.termux/) | [Termux:Widget](https://f-droid.org/packages/com.termux.widget/) |
+| GitHub | [Termux](https://github.com/termux/termux-app/releases) | [Termux:Widget](https://github.com/termux/termux-widget/releases) |
+
+- **Termux ist schon installiert?** Behalte es und nimm Termux:Widget aus derselben Quelle. Woher eine App kommt, steht unter Einstellungen → Apps → Termux ganz unten.
+- **Du fängst neu an?** GitHub hat einen Vorteil für Phase 3: Nur damit gibt es eine Termux:X11-Variante, die Android im Hintergrund nicht ausbremst.
+- Die Quelle später zu wechseln heißt, Termux zu löschen, und damit auch alles, was darin liegt.
+- Fragt Android nach „Unbekannte Apps installieren“, erlaube es für deinen Browser.
+
+### 2. Android einstellen
+
+**Untergeordnete Prozesse erlauben.** Sonst beendet Android laufende Programme plötzlich, in Termux steht dann `signal 9`.
+1. Einstellungen → Info zu Tablet → Softwareinformationen: siebenmal auf **Buildnummer** tippen.
+2. Einstellungen → Entwickleroptionen: **Beschränkungen für untergeordnete Prozesse deaktivieren** einschalten.
+3. Tablet neu starten.
+
+**Akku-Optimierung ausschalten.** Einstellungen → Apps → Termux → Akku → **Nicht eingeschränkt**.
+
+**Startknopf erlauben.** Einstellungen → Apps → Termux → **Über anderen Apps einblenden** erlauben. Ohne das darf Termux den Browser nicht öffnen.
+
+Je nach Android-Version heißen die Punkte etwas anders. Die Suche in den Einstellungen hilft.
+
+### 3. TabDesk installieren
+
+Öffne Termux, füge diese Zeile ein (lange tippen → Paste) und drücke Enter:
+
+```
+pkg install -y git && git clone https://github.com/SENXYT/TabDesk ~/TabDesk && bash ~/TabDesk/install.sh
+```
+
+- Tippe auf **Erlauben**, wenn Android nach dem Speicherzugriff fragt.
+- Das dauert beim ersten Mal einige Minuten und braucht WLAN. Lass Termux solange offen.
+- Eine vorhandene Debian-Installation namens `debian` wird weiterbenutzt.
+- Bricht etwas ab: `bash ~/TabDesk/install.sh` einfach noch einmal starten.
+
+### 4. Startknopf auf den Startbildschirm
+
+1. Lange auf eine freie Stelle des Startbildschirms tippen → **Widgets** → **Termux:Widget** → auf den Startbildschirm ziehen.
+2. In der Liste stehen **TabDesk** (starten) und **TabDesk aktualisieren**.
+3. Fehlen sie, tippe auf das Aktualisieren-Symbol des Widgets.
+
+### 5. TabDesk als App
+
+TabDesk im Browser öffnen → Browser-Menü → **App installieren** oder **Zum Startbildschirm hinzufügen**. Danach startet TabDesk im Vollbild ohne Browserleiste.
+
+Das App-Symbol kann den Server nicht selbst starten, das erlaubt Android nicht. Nach einem Neustart des Tablets tippst du deshalb zuerst auf den Startknopf im Widget. Vergisst du es, sagt TabDesk Bescheid und macht von selbst weiter, sobald der Server läuft.
+
+Benutze immer denselben Browser. Die Anmeldung gilt nur für den Browser, den der Startknopf öffnet. Das ist dein Standardbrowser.
+
+## Bedienung
+
+| | Finger / S Pen | Maus / Tastatur |
+|---|---|---|
+| Öffnen | antippen | Doppelklick, Enter |
+| Menü | lange tippen | Rechtsklick |
+| Verschieben | lange tippen, dann ziehen | ziehen (mit Strg: kopieren) |
+| Mehrere auswählen | Häkchen-Symbol oben, dann antippen | Strg oder Umschalt + Klick, Rahmen ziehen |
+| Löschen | lange tippen → In den Papierkorb | Entf |
+| Umbenennen | lange tippen → Umbenennen | F2 |
+
+Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auch in Samsungs „Eigene Dateien“. Gelöschtes kommt immer in den Papierkorb, endgültig gelöscht wird nur nach Nachfrage.
+
+## Wenn etwas nicht klappt
+
+| Problem | Lösung |
+|---|---|
+| Startknopf macht nichts | „Über anderen Apps einblenden“ für Termux erlauben. Danach Termux öffnen und `tabdesk` eingeben, dort steht der Grund. |
+| `signal 9` in Termux | Schritt 2, „Untergeordnete Prozesse“. |
+| „Android erlaubt den Zugriff nicht“ | Einstellungen → Apps → Termux → Berechtigungen → Dateien erlauben, sonst `termux-setup-storage` in Termux. |
+| Pakete laden nicht | In Termux `termux-change-repo` eingeben, anderen Server wählen, `install.sh` neu starten. |
+| „Bitte über den Startknopf öffnen“ | Genau das tun. Der Browser wurde gewechselt oder seine Daten wurden gelöscht. |
+| Unklar, was fehlt | TabDesk → Einstellungen → Systemcheck, oder `tabdesk check` in Termux. |
+
+Befehle in Termux: `tabdesk` (starten), `tabdesk stop`, `restart`, `status`, `check`, `log`, `update`.
+
+## Bekannte Grenzen
+
+- 7Z- und RAR-Archive öffnet TabDesk nicht selbst, nur über „Mit Android-App öffnen“.
+- HEIC-Fotos und Videos haben kein Vorschaubild. Welche Videoformate laufen, entscheidet der Browser.
+- Läuft TabDesk nicht, könnte theoretisch eine bösartige App auf dem Tablet dessen lokale Adresse übernehmen. TabDesk prüft das beim Start und warnt dann.
+
+## Für Entwickler
+
+```
+web/                  Oberfläche, nur statische Dateien, spricht ausschließlich über /api und /media
+tabdesk/api.py        HTTP-Schnittstelle          tabdesk/files.py     Dateien und Pfadprüfung
+tabdesk/security.py   Token und signierte Links   tabdesk/platforms/   alles Termux-Spezifische
+install.sh, scripts/  Einrichtung und Befehl      tests/               pytest und Bedienungstests
+```
+
+Auf normalem Linux: `pip install -r requirements-dev.txt`, dann `python -m tabdesk`. Alle Tests: `tests/all.sh` (braucht Node.js mit Playwright). Für eine spätere APK steht die Serveradresse in `web/js/config.js`.
+
+Enthält [pdf.js](https://mozilla.github.io/pdf.js/) (Apache-2.0).

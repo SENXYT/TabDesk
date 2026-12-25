@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>TabDesk</title>
+<meta name="description" content="Desktop-Oberfläche für dein Android-Tablet">
+<meta name="theme-color" content="#12343b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/style.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<main id="desktop" aria-label="Schreibtisch">
+  <div id="icons"></div>
+  <div id="windows"></div>
+  <div id="snap" hidden></div>
+</main>
+<nav id="taskbar" aria-label="Taskleiste"></nav>
+<div id="layers"></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<div id="gate"><div class="gate-card"><p>TabDesk wird geladen …</p></div></div>
+<noscript>TabDesk braucht JavaScript. Bitte schalte es im Browser ein.</noscript>
+</body>
+</html>

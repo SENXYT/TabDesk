@@ -1,0 +1,385 @@
+// Bedienungstests in Chromium: node tests/e2e/run.cjs [Python] [Ordner für Bildschirmfotos] [Teil/Teile]
+// Mit „1/3“, „2/3“, „3/3“ laufen die Tests aufgeteilt, jeder Teil mit eigenem Server.
+const { chromium } = require('playwright');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+
+const python = process.argv[2] || 'python3';
+const shots = process.argv[3];
+const [part, parts] = (process.argv[4] || '1/1').split('/').map(Number);
+const PORT = 8700 + part * 10;
+const tests = [];
+const test = (name, touch, run) => tests.push({ name, touch, run });
+const TABLET = { width: 1400, height: 876 };
+
+const win = (p, title) => p.locator('.window', { has: p.locator('.title', { hasText: new RegExp(`^${title}$`) }) });
+const item = (p, name) => p.locator('.item', { has: p.locator('.name', { hasText: new RegExp(`^${name.replace(/[.()]/g, '\\$&')}$`) }) });
+const go = (p, folder) => p.locator('.window.active .side-item', { hasText: folder }).first().click();
+const menuItem = (p, label) => p.locator('.menu button', { hasText: new RegExp(`^${label}$`) });
+const shot = (p, name) => shots && p.screenshot({ path: path.join(shots, `${name}.png`) });
+
+// Echte Fingergesten über das Chrome-Protokoll.
+async function finger(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const mid = async (l) => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  return {
+    async longPress(l, hold = 650) { const [x, y] = await mid(l); await send('touchStart', x, y); await page.waitForTimeout(hold); await send('touchEnd'); },
+    async longDrag(from, to) {
+      const [x, y] = await mid(from); const [a, b] = await mid(to);
+      await send('touchStart', x, y); await page.waitForTimeout(650);
+      for (let i = 1; i <= 10; i++) { await send('touchMove', x + (a - x) * i / 10, y + (b - y) * i / 10); await page.waitForTimeout(16); }
+      await send('touchEnd');
+    },
+    async swipe(l, dy) { const [x, y] = await mid(l); await send('touchStart', x, y); for (let i = 1; i <= 10; i++) { await send('touchMove', x, y + dy * i / 10); await page.waitForTimeout(16); } await send('touchEnd'); },
+  };
+}
+
+test('Anmeldung entfernt den Startcode aus der Adresse', false, async (p) => {
+  assert.equal(new URL(p.url()).hash, '');
+  assert.equal(await p.locator('.desk-icon').count(), 5);
+  await p.reload();
+  await p.locator('.start').waitFor();
+});
+
+test('Fenster: verschieben, Größe, andocken, maximieren, minimieren', false, async (p) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  const w = win(p, 'TabDesk');
+  const bar = await w.locator('.titlebar').boundingBox();
+  const before = await w.boundingBox();
+  await p.mouse.move(bar.x + 200, bar.y + 20); await p.mouse.down(); await p.mouse.move(bar.x + 140, bar.y + 70, { steps: 5 }); await p.mouse.up();
+  let now = await w.boundingBox();
+  assert.ok(Math.abs(now.x - before.x + 60) < 2 && Math.abs(now.y - before.y - 50) < 2);
+  await p.mouse.move(now.x + now.width + 1, now.y + 200); await p.mouse.down(); await p.mouse.move(now.x + now.width - 99, now.y + 200, { steps: 4 }); await p.mouse.up();
+  assert.ok(Math.abs((await w.boundingBox()).width - now.width + 100) < 3);
+  now = await w.boundingBox();
+  await p.mouse.move(now.x + 200, now.y + 20); await p.mouse.down(); await p.mouse.move(2, 300, { steps: 8 }); await p.mouse.up();
+  assert.ok(Math.abs((await w.boundingBox()).width - TABLET.width / 2) < 3, 'angedockt');
+  await w.getByRole('button', { name: 'Maximieren' }).click();
+  assert.ok((await w.boundingBox()).width >= TABLET.width - 1);
+  await w.getByRole('button', { name: 'Minimieren' }).click();
+  assert.equal(await w.isVisible(), false);
+  await p.locator('.task').click();
+  assert.equal(await w.isVisible(), true);
+  await w.getByRole('button', { name: 'Schließen' }).click();
+  assert.equal(await p.locator('.window').count(), 0);
+});
+
+test('Maus: Auswahl, Rechtsklick, Kopieren, Einfügen, Umbenennen, Rückgängig', false, async (p, root) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await go(p, 'Bilder');
+  await item(p, 'Foto 1.jpg').click();
+  await item(p, 'Foto 2.jpg').click({ modifiers: ['Control'] });
+  assert.equal(await p.locator('.item.selected').count(), 2);
+  await shot(p, 'dateien-hell');
+  await p.keyboard.press('Control+c');
+  await go(p, 'Musik');
+  await p.locator('.fm-items').focus();
+  await p.keyboard.press('Control+v');
+  await item(p, 'Foto 2.jpg').waitFor();
+  assert.ok(fs.existsSync(`${root}/Musik/Foto 1.jpg`));
+  // Eingefügtes ist markiert: Das Menü gilt dann für beide Dateien.
+  await item(p, 'Foto 1.jpg').click({ button: 'right' });
+  await menuItem(p, 'In den Papierkorb').waitFor();
+  assert.equal(await menuItem(p, 'Umbenennen').count(), 0);
+  await p.keyboard.press('Escape');
+  await item(p, 'Foto 1.jpg').click();
+  await item(p, 'Foto 1.jpg').click({ button: 'right' });
+  await menuItem(p, 'Umbenennen').click();
+  await p.locator('.dialog input').fill('a/b');
+  await p.keyboard.press('Enter');
+  await p.locator('.field-error', { hasText: 'nicht erlaubte Zeichen' }).waitFor();
+  await p.locator('.dialog input').fill('Strand.jpg');
+  await p.keyboard.press('Enter');
+  await item(p, 'Strand.jpg').waitFor();
+  await item(p, 'Strand.jpg').click();
+  await p.keyboard.press('Delete');
+  await item(p, 'Strand.jpg').waitFor({ state: 'detached' });
+  await p.getByRole('button', { name: 'Rückgängig' }).click();
+  await item(p, 'Strand.jpg').waitFor();
+});
+
+test('Maus: Ziehen auf Ordner und Gummiband', false, async (p, root) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await go(p, 'Bilder');
+  const from = await item(p, 'Foto 3.jpg').boundingBox();
+  const to = await p.locator('.side-item', { hasText: 'Videos' }).boundingBox();
+  await p.mouse.move(from.x + 40, from.y + 40); await p.mouse.down(); await p.mouse.move(to.x + 40, to.y + 20, { steps: 8 }); await p.mouse.up();
+  await item(p, 'Foto 3.jpg').waitFor({ state: 'detached' });
+  assert.ok(fs.existsSync(`${root}/Videos/Foto 3.jpg`));
+  const area = await p.locator('.fm-scroll').boundingBox();
+  await p.mouse.move(area.x + area.width - 20, area.y + area.height - 20); await p.mouse.down(); await p.mouse.move(area.x + 5, area.y + 5, { steps: 6 }); await p.mouse.up();
+  assert.ok(await p.locator('.item.selected').count() >= 2);
+});
+
+test('Konfliktfrage beim Kopieren', false, async (p, root) => {
+  fs.writeFileSync(`${root}/Ergebnisse/gleich.txt`, 'neu'); fs.writeFileSync(`${root}/Downloads/gleich.txt`, 'alt');
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await go(p, 'Ergebnisse');
+  await item(p, 'gleich.txt').click();
+  await p.keyboard.press('Control+c');
+  await go(p, 'Downloads');
+  await p.getByRole('button', { name: 'Hier einfügen' }).click();
+  await p.locator('.choice', { hasText: 'Beide behalten' }).click();
+  await item(p, 'gleich (2).txt').waitFor();
+  assert.equal(fs.readFileSync(`${root}/Downloads/gleich.txt`, 'utf8'), 'alt');
+});
+
+test('Suche, Listenansicht, große Ordner, Tastatur', false, async (p) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await p.locator('.window input[type=search]').fill('notiz');
+  await item(p, 'Notizen.txt').or(p.locator('.item', { hasText: 'Notizen.txt' })).first().waitFor();
+  await go(p, 'Ergebnisse');
+  await item(p, 'Viele').dblclick();
+  await item(p, 'Datei 0.txt').waitFor();
+  await p.locator('.fm-status', { hasText: '450 Elemente' }).waitFor();
+  await p.locator('.fm-items').focus();
+  await p.keyboard.press('End');
+  await p.locator('.item.selected', { hasText: 'Datei 449.txt' }).waitFor();
+  await p.getByRole('button', { name: 'Als Liste zeigen' }).click();
+  await p.locator('.as-list').waitFor();
+  await shot(p, 'liste');
+  await p.getByRole('button', { name: 'Als Raster zeigen' }).click();
+  await p.locator('.as-grid').waitFor();
+});
+
+test('Vorschau: Bild, PDF, Text, Audio, Unbekanntes', false, async (p) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await go(p, 'Bilder');
+  await item(p, 'Foto 1.jpg').dblclick();
+  await win(p, 'Foto 1.jpg').locator('.stage img').waitFor();
+  await p.getByRole('button', { name: 'Nächstes Bild' }).click();
+  await win(p, 'Foto 2.jpg').getByRole('button', { name: 'Schließen' }).click();
+  await go(p, 'Dokumente');
+  await item(p, 'Anleitung.pdf').dblclick();
+  await p.locator('.pdf-page canvas').first().waitFor({ timeout: 15000 });
+  await p.locator('.view-tools', { hasText: '2 Seiten' }).waitFor();
+  const dark = await p.locator('.pdf-page canvas').first().evaluate((c) => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 100) n++; return n; });
+  assert.ok(dark > 1000, 'PDF-Text ist sichtbar');
+  await shot(p, 'pdf');
+  await win(p, 'Anleitung.pdf').getByRole('button', { name: 'Schließen' }).click();
+  await item(p, 'Notizen.txt').dblclick();
+  await p.locator('pre', { hasText: 'Grüße aus TabDesk' }).waitFor();
+  await win(p, 'Notizen.txt').getByRole('button', { name: 'Schließen' }).click();
+  await item(p, 'Tabelle.xlsx').dblclick();
+  await p.locator('.view-message', { hasText: 'keine Vorschau' }).waitFor();
+  await win(p, 'Tabelle.xlsx').getByRole('button', { name: 'Schließen' }).click();
+  await go(p, 'Musik');
+  await item(p, 'Ton.wav').dblclick();
+  await p.waitForFunction(() => document.querySelector('audio')?.duration > 0.9);
+});
+
+test('Import, Entpacken, Papierkorb leeren nur nach Nachfrage', false, async (p, root) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await go(p, 'Downloads');
+  const [chooser] = await Promise.all([p.waitForEvent('filechooser'), p.getByRole('button', { name: 'Vom Tablet importieren' }).first().click()]);
+  await chooser.setFiles([{ name: 'Rechnung ü.txt', mimeType: 'text/plain', buffer: Buffer.from('1') }, { name: 'zwei.bin', mimeType: '', buffer: Buffer.alloc(3e6) }]);
+  await item(p, 'zwei.bin').waitFor();
+  assert.equal(fs.statSync(`${root}/Downloads/zwei.bin`).size, 3e6);
+  await item(p, 'paket.zip').click({ button: 'right' });
+  await menuItem(p, 'Entpacken').click();
+  await item(p, 'paket').waitFor();
+  await item(p, 'zwei.bin').click();
+  await p.keyboard.press('Delete');
+  await go(p, 'Papierkorb');
+  await p.locator('.trash-item', { hasText: 'zwei.bin' }).waitFor();
+  await p.getByRole('button', { name: 'Papierkorb leeren' }).click();
+  await p.locator('.dialog').getByRole('button', { name: 'Abbrechen' }).click();
+  assert.ok(await p.locator('.trash-item').count() >= 1);
+  await p.getByRole('button', { name: 'Papierkorb leeren' }).click();
+  await p.getByRole('button', { name: 'Endgültig löschen' }).last().click();
+  await p.locator('.trash', { hasText: 'Der Papierkorb ist leer.' }).waitFor();
+});
+
+test('Startmenü sucht Programme und Dateien, Dunkelmodus bleibt', false, async (p) => {
+  await p.locator('.start').click();
+  await shot(p, 'startmenue');
+  await p.locator('.start-menu input').fill('anleitung');
+  await p.locator('.start-files .side-item', { hasText: 'Anleitung.pdf' }).click();
+  await win(p, 'Anleitung.pdf').waitFor();
+  await p.getByRole('button', { name: 'Hell oder dunkel' }).click();
+  const theme = await p.evaluate(() => document.documentElement.dataset.theme);
+  await p.waitForTimeout(200);
+  await p.reload();
+  await p.locator('.start').waitFor();
+  assert.equal(await p.evaluate(() => document.documentElement.dataset.theme), theme);
+  await p.getByRole('button', { name: 'Hell oder dunkel' }).click();
+});
+
+test('Finger: Tippen öffnet, langes Tippen zeigt Menü, Ziehen verschiebt', true, async (p, root) => {
+  const f = await finger(p);
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).tap();
+  await item(p, 'Dokumente').tap();
+  await item(p, 'Notizen.txt').waitFor();
+  await f.longPress(item(p, 'Notizen.txt'));
+  await menuItem(p, 'Kopieren').waitFor();
+  await shot(p, 'touch-menue');
+  assert.equal(await p.locator('.viewer').count(), 0, 'langes Tippen darf nicht öffnen');
+  await p.mouse.click(5, 5);
+  await p.locator('.menu').waitFor({ state: 'detached' });
+  await f.longDrag(item(p, 'Notizen.txt'), p.locator('.side-item', { hasText: 'Ergebnisse' }));
+  await item(p, 'Notizen.txt').waitFor({ state: 'detached' });
+  assert.ok(fs.existsSync(`${root}/Ergebnisse/Notizen.txt`));
+  fs.renameSync(`${root}/Ergebnisse/Notizen.txt`, `${root}/Dokumente/Notizen.txt`);
+});
+
+test('Finger: Wischen scrollt und öffnet nichts', true, async (p) => {
+  const f = await finger(p);
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).tap();
+  await p.locator('.side-item', { hasText: 'Ergebnisse' }).tap();
+  await item(p, 'Viele').tap();
+  await item(p, 'Datei 8.txt').waitFor();
+  await f.swipe(item(p, 'Datei 8.txt'), -250);
+  await p.waitForFunction(() => document.querySelector('.fm-scroll').scrollTop > 100);
+  assert.equal(await p.locator('.viewer').count() + await p.locator('.menu').count(), 0);
+});
+
+test('Finger: Mehrfachauswahl', true, async (p) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).tap();
+  await p.locator('.side-item', { hasText: 'Bilder' }).tap();
+  await p.getByRole('button', { name: 'Mehrere auswählen' }).tap();
+  await item(p, 'Foto 1.jpg').tap();
+  await item(p, 'Foto 2.jpg').tap();
+  await p.locator('.fm-status', { hasText: '2 Elemente ausgewählt' }).waitFor();
+  await shot(p, 'touch-auswahl');
+});
+
+test('Auswahlfenster: Datei antippen übergibt den Pfad', true, async (p) => {
+  await p.locator('.desk-icon', { hasText: 'Auswahl testen' }).tap();
+  const row = (label) => p.locator('.form-row', { hasText: label });
+  await row('Ein Bild').getByRole('button').tap();
+  await p.locator('.pick .side-item', { hasText: 'Dokumente' }).tap();
+  await p.locator('.pick .fm-empty', { hasText: 'keine passenden Dateien' }).waitFor();
+  await p.locator('.pick .side-item', { hasText: 'Bilder' }).tap();
+  await item(p, 'Foto 1.jpg').waitFor();
+  await shot(p, 'auswahlfenster');
+  await item(p, 'Foto 1.jpg').tap();
+  await row('Ein Bild').locator('code', { hasText: '/TabDesk/Bilder/Foto 1.jpg' }).waitFor();
+  await row('Mehrere Dateien').getByRole('button').tap();
+  await item(p, 'Foto 1.jpg').tap(); await item(p, 'Foto 2.jpg').tap();
+  await p.getByRole('button', { name: '2 Dateien auswählen' }).tap();
+  await row('Mehrere Dateien').locator('code').nth(1).waitFor();
+  await row('Ein Ordner').getByRole('button').tap();
+  await p.locator('.pick .side-item', { hasText: 'Musik' }).tap();
+  await p.getByRole('button', { name: '„Musik“ auswählen' }).tap();
+  await row('Ein Ordner').locator('code', { hasText: '/TabDesk/Musik' }).waitFor();
+  await row('Eine beliebige').getByRole('button').tap();
+  await p.locator('.pick-foot').getByRole('button', { name: 'Abbrechen' }).tap();
+  await row('Eine beliebige').getByText('Noch nichts ausgewählt').waitFor();
+});
+
+test('Zurück-Geste schließt Menü und geht im Ordner zurück', true, async (p) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).tap();
+  await item(p, 'Bilder').tap();
+  await item(p, 'Foto 1.jpg').waitFor();
+  await p.locator('.start').tap();
+  await p.evaluate(() => history.back());
+  await p.locator('.start-menu').waitFor({ state: 'detached' });
+  await item(p, 'Foto 1.jpg').tap({ trial: true });
+  await p.locator('.fm-status').tap();
+  await p.evaluate(() => history.back());
+  await win(p, 'TabDesk').waitFor();
+});
+
+test('Hochformat: Fenster füllt den Bildschirm, nichts ragt heraus', true, async (p) => {
+  await p.setViewportSize({ width: 600, height: 960 });
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).tap();
+  await p.getByRole('button', { name: 'Ordnerleiste zeigen' }).tap();
+  await p.locator('.side-item', { hasText: 'Bilder' }).tap();
+  await item(p, 'Foto 1.jpg').waitFor();
+  await shot(p, 'hochformat');
+  assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await win(p, 'Bilder').getByRole('button', { name: 'Schließen' }).tap();
+  await p.locator('.desk-icon', { hasText: 'Einstellungen' }).tap();
+  await p.getByRole('button', { name: 'Dunkel', exact: true }).tap();
+  await p.locator('.segmented [aria-pressed=true]', { hasText: 'Dunkel' }).waitFor();
+  await p.getByRole('button', { name: 'Jetzt prüfen' }).tap();
+  await p.locator('.check-row', { hasText: 'Speicherzugriff' }).waitFor({ timeout: 45000 });
+  await shot(p, 'einstellungen-dunkel');
+  await p.getByRole('button', { name: 'Wie Android' }).tap();
+  await p.waitForTimeout(200);
+});
+
+test('Als App installierbar', false, async (p) => {
+  await p.evaluate(() => navigator.serviceWorker.ready);
+  const cdp = await p.context().newCDPSession(p);
+  const { errors } = await cdp.send('Page.getAppManifest');
+  assert.deepEqual(errors, []);
+  const { installabilityErrors } = await cdp.send('Page.getInstallabilityErrors');
+  // Das Testfenster ist wie ein privates Fenster, nur das darf stören.
+  assert.deepEqual(installabilityErrors.map((e) => e.errorId).filter((e) => e !== 'in-incognito'), []);
+});
+
+test('Ohne Anmeldung kein Zugriff', false, async (p) => {
+  await p.evaluate(() => localStorage.clear());
+  await p.reload();
+  await p.locator('#gate', { hasText: 'Startknopf' }).waitFor();
+  assert.equal(await p.locator('.desk-icon').count(), 0);
+});
+
+// Als Letztes, weil der Server dabei beendet wird.
+test('Server aus: Hinweis statt Fehlerseite, danach geht es weiter', false, async (p, root, ctl) => {
+  await p.evaluate(() => navigator.serviceWorker.ready);
+  await p.reload();
+  await p.locator('.start').waitFor();
+  await p.locator('.desk-icon', { hasText: 'Einstellungen' }).click();
+  await p.getByRole('button', { name: 'Beenden' }).click();
+  await p.locator('.dialog').getByRole('button', { name: 'Beenden' }).click();
+  await p.locator('#gate', { hasText: 'TabDesk schläft' }).waitFor();
+  await p.reload(); // auch neu geöffnet, wie nach einem Tablet-Neustart
+  await p.locator('#gate', { hasText: 'TabDesk schläft' }).waitFor();
+  await shot(p, 'schlaeft');
+  await ctl.start();
+  await p.locator('#gate').waitFor({ state: 'visible' });
+});
+
+async function startServer() {
+  const child = spawn(python, [path.join(__dirname, 'server.py'), String(PORT)], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  await new Promise((ok, bad) => { child.stdout.on('data', (d) => { out += d; if (out.split('\n').length > 2) ok(); }); child.on('exit', () => bad(new Error('Server startet nicht'))); });
+  const [root, url] = out.trim().split('\n');
+  const ping = `${new URL(url).origin}/api/ping`;
+  for (let i = 0; i < 100 && !await fetch(ping).then(() => true, () => false); i++) await new Promise((r) => setTimeout(r, 50));
+  return { child, root, url };
+}
+
+(async () => {
+  let server = await startServer();
+  const first = server;
+  const browser = await chromium.launch();
+  const ctl = {
+    stop: () => new Promise((r) => { server.child.removeAllListeners('exit'); server.child.on('exit', r); server.child.kill(); }),
+    start: async () => { server = await startServer(); },
+  };
+  let failed = 0;
+  let state;
+  const mine = tests.filter((_, i) => i % parts === part - 1);
+  for (const { name, touch, run } of mine) {
+    const context = await browser.newContext({ viewport: TABLET, hasTouch: touch, isMobile: touch, locale: 'de-DE', storageState: state });
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|ERR_/.test(m.text())) errors.push(m.text()); });
+    try {
+      await page.goto(state ? new URL(first.url).origin : first.url);
+      await page.locator('.start').waitFor();
+      if (!state) state = await context.storageState();
+      await run(page, first.root, ctl);
+      assert.deepEqual(errors, []);
+      console.log(`ok    ${name}`);
+    } catch (error) {
+      failed++;
+      console.log(`FEHLER ${name}\n${error.message.split('\n').slice(0, 12).join('\n')}\n${errors.join('\n')}`);
+      await shot(page, `fehler-${failed}`);
+    }
+    await context.close();
+  }
+  await browser.close();
+  await ctl.stop();
+  for (const s of [first, server]) fs.rmSync(path.dirname(s.root), { recursive: true, force: true });
+  console.log(failed ? `${failed} von ${mine.length} fehlgeschlagen` : `Alle ${mine.length} Bedienungstests bestanden`);
+  process.exit(failed ? 1 : 0);
+})();
