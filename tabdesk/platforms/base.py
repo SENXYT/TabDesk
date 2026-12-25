@@ -62,6 +62,10 @@ class Platform:
             raise ValueError("ungültiger Programmname")
         cmd = ["proot-distro", "login", CONTAINER, *self.login_flags()]
         cmd += ["--bind", f"{self.files_root()}:{GUEST_FILES}", "--work-dir", cwd]
+        if (env or {}).get("DISPLAY"):
+            folder = self.x11_socket().parent
+            folder.mkdir(parents=True, exist_ok=True)
+            cmd += ["--bind", f"{folder}:/tmp/.X11-unix"]
         for key, value in (env or {}).items():
             cmd += ["--env", f"{key}={value}"]
         return [*cmd, "--", *argv]
@@ -73,6 +77,65 @@ class Platform:
 
     guest_programs = GUEST_PROGRAMS
     guest_files = GUEST_FILES
+
+    guest_home = "/root"
+
+    def debian_home(self) -> Path | None:
+        rootfs = self.container_rootfs()
+        return rootfs / "root" if rootfs else None
+
+    def debian_has(self, *programs: str) -> bool:
+        rootfs = self.container_rootfs()
+        return bool(rootfs) and all(any((rootfs / d / p).is_symlink() or (rootfs / d / p).exists() for d in ("usr/bin", "usr/local/bin")) for p in programs)
+
+    def debian_german(self) -> bool:
+        rootfs = self.container_rootfs()
+        return bool(rootfs) and any((rootfs / "usr/lib/locale" / n).exists() for n in ("locale-archive", "de_DE.utf8"))
+
+    # --- Linux-Desktop: X-Server und seine Anzeige ---------------------------
+
+    # Eigene Nummer, damit ein selbst gestarteter Desktop (:0, :1) nicht stört.
+    display = 7
+
+    def x11_socket(self) -> Path:
+        return Path(f"/tmp/.X11-unix/X{self.display}")
+
+    def x11_env(self) -> dict[str, str]:
+        return {"DISPLAY": f":{self.display}"}
+
+    def x11_app(self) -> bool | None:
+        """Ist die Anzeige-App installiert? None, wenn sich das nicht feststellen lässt."""
+        return None
+
+    def x11_apk(self) -> str:
+        """Adresse der passenden Anzeige-App. Leer, wenn keine nötig ist."""
+        return ""
+
+    def has_x11_server(self) -> bool:
+        return bool(shutil.which("Xvfb"))
+
+    def x11_install(self) -> list[tuple[str, list[str]]]:
+        return []
+
+    def x11_server(self) -> list[str]:
+        return ["Xvfb", f":{self.display}", "-screen", "0", "1555x973x24", "-nolisten", "tcp"]
+
+    def x11_preferences(self, scale: int, first: bool) -> bool:
+        return True
+
+    def show_x11(self) -> bool:
+        return True
+
+    def x11_hide(self) -> list[str]:
+        """Befehl, der von der Anzeige zurück zu TabDesk führt."""
+        return []
+
+    def hide_x11(self) -> None:
+        if command := self.x11_hide():
+            try:
+                subprocess.run(command, capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
     def arch(self) -> str:
         return os.uname().machine

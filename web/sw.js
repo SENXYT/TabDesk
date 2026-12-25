@@ -4,7 +4,7 @@ const CACHE = 'tabdesk-oberflaeche';
 const CORE = [
   './', 'manifest.webmanifest', 'css/style.css', 'vendor/xterm/xterm.css', 'icons/icon-192.png',
   ...['lagune', 'abendrot', 'nordlicht', 'graphit'].map((n) => `wallpaper/${n}.svg`),
-  ...['main', 'config', 'api', 'ui', 'icons', 'wm', 'files', 'picker', 'viewer', 'apps', 'runs', 'programs', 'downloads', 'format'].map((n) => `js/${n}.js`),
+  ...['main', 'config', 'api', 'ui', 'icons', 'wm', 'files', 'picker', 'viewer', 'apps', 'runs', 'programs', 'desktop', 'downloads', 'format'].map((n) => `js/${n}.js`),
 ];
 
 self.addEventListener('install', (event) => {

@@ -94,7 +94,7 @@ class Project:
 def wanted_files(names: list[str]) -> list[str]:
     """Die wenigen Dateien, die für die Prüfung nötig sind. Der Rest wird erst nach dem OK geladen."""
     project = Project(Path("."), names)
-    top = r"(?i)(readme[^/]*|.*\.(toml|cfg|in|txt|mod|sum|go|py|sh|bash|gradle|kts)|cargo\.lock|package\.json|\.?env\.[^/]*|example\.env|sample\.env|(docker-)?compose[^/]*\.ya?ml|\.gitattributes|\.nvmrc|[^/.]+)"
+    top = r"(?i)(readme[^/]*|.*\.(toml|cfg|in|txt|mod|sum|go|py|sh|bash|gradle|kts)|cargo\.lock|package\.json|\.?env\.[^/]*|example\.env|sample\.env|(docker-)?compose[^/]*\.ya?ml|\.gitattributes|\.nvmrc|meson\.build|configure\.ac|[^/.]+)"
     found = [f for f in project.files if "/" not in f and re.fullmatch(top, f)]
     found += [f for f in project.files if "/" in f and (f.endswith(("/Cargo.toml", "/requirements.txt")) or f.startswith("requirements/") or re.fullmatch(r"(cmd/)?[^/]+/main\.go", f)
                                                        or (f.count("/") == 1 and (f.endswith((".sh", ".bash")) or "." not in f)))][:300]
@@ -438,6 +438,11 @@ def _python_plan(project: Project, repo: str, fetch: Fetch, python: str, arch: s
         plan["gui"] = toolkit
         if toolkit == "Tkinter":
             apt.append(("python3-tk", "für das Programmfenster"))
+        if toolkit == "GTK":
+            text = " ".join(texts.values())
+            apt += [("python3-gi", "für das Programmfenster"), ("gir1.2-gtk-4.0" if re.search(r"['\"]Gtk['\"], *['\"]4", text) else "gir1.2-gtk-3.0", "für das Programmfenster")]
+            if "Adw" in text:
+                apt.append(("gir1.2-adw-1", "für das Programmfenster"))
     plan.update(kind="python", starts=starts)
     plan["install"] = {"requirements": requirement_file, "package": is_package, "extras": extras, "python": own, "names": [str(r) for r in requirements.values()] if guessed else []}
     _add_apt(plan, apt)
@@ -504,6 +509,23 @@ CRATE_APT = {"openssl-sys": ["libssl-dev"], "alsa-sys": ["libasound2-dev"], "lib
 RUST_GUI = {"eframe", "iced", "gtk4", "gtk", "tauri", "slint", "druid", "bevy", "winit", "egui"}
 
 
+def _native_gui(project: Project) -> str:
+    """Fensterbibliothek eines Programms, das nicht in Python geschrieben ist."""
+    package = project.read("package.json")
+    if re.search(r'"@tauri-apps/', package):
+        return "Tauri"
+    if re.search(r'"electron(-builder|-packager|-forge)?"\s*:', package):
+        return "Electron"
+    for file in (f for f in project.files if f == "Cargo.toml" or f.endswith("/Cargo.toml")):
+        if RUST_GUI & set(_toml(project.read(file)).get("dependencies") or {}):
+            return "Rust"
+    if re.search(r"fyne\.io|gioui\.org|wailsapp", project.read("go.mod")):
+        return "Go"
+    build = "".join(project.read(f) for f in ("CMakeLists.txt", "meson.build", "configure.ac"))
+    match = re.search(r"\b(Qt[56]|gtk\+?-?[34]|wxWidgets|FLTK)\b", build, re.I)
+    return match[1] if match else ""
+
+
 def _go_plan(project: Project, repo: str, plan: dict) -> bool:
     text = project.read("go.mod")
     mains = []
@@ -525,8 +547,7 @@ def _go_plan(project: Project, repo: str, plan: dict) -> bool:
     plan["tools"] = ["Go von golang.org, baut das Programm aus dem Quelltext"]
     if cgo:
         _add_apt(plan, [(p, "zum Bauen") for p in ("build-essential", "libpcap-dev") if p != "libpcap-dev" or "pcap" in text])
-    if re.search(r"fyne\.io|gioui\.org|wailsapp", text):
-        plan["gui"] = "Go"
+    plan["gui"] = _native_gui(project)
     return True
 
 
@@ -542,10 +563,9 @@ def _rust_plan(project: Project, repo: str, plan: dict) -> bool:
             bins = [data["package"].get("default-run") or data["package"].get("name")]
         bins += [Path(f).stem for f in project.files if f.startswith(f"{prefix}src/bin/") and f.endswith(".rs")]
         found += [(folder, b) for b in dict.fromkeys(bins) if isinstance(b, str) and re.fullmatch(r"[\w.-]+", b)]
-        if RUST_GUI & set(data.get("dependencies") or {}):
-            plan["gui"] = "Rust"
     if not found:
         return False
+    plan["gui"] = _native_gui(project)
     found.sort(key=lambda f: (canonicalize_name(f[1]) != canonicalize_name(repo), "cli" not in f[1], f[0].count("/"), f[0]))
     folder = found[0][0]
     plan.update(kind="rust", starts=[{"label": b, "argv": [f"{{venv}}/bin/{b}"], "file": "", "cwd": "results"} for f, b in found if f == folder][:8])
@@ -578,10 +598,10 @@ def _script_plan(project: Project, repo: str, plan: dict) -> bool:
     return True
 
 
-def pick_asset(release: object, arch: str) -> tuple[dict | None, list[str]]:
-    """Sucht im neuesten GitHub-Release die fertige Datei für dieses Gerät."""
+def pick_assets(release: object, arch: str) -> tuple[list[dict], list[str]]:
+    """Sucht im neuesten GitHub-Release fertige Dateien, die dem Namen nach passen. Die beste zuerst."""
     if not isinstance(release, dict):
-        return None, []
+        return [], []
     wanted = r"(aarch64|arm64|armv8)" if arch == "aarch64" else r"(x86_64|amd64|x64)"
     assets = [a for a in release.get("assets") or [] if isinstance(a, dict) and isinstance(a.get("name"), str)]
     names = [a["name"] for a in assets]
@@ -592,23 +612,31 @@ def pick_asset(release: object, arch: str) -> tuple[dict | None, list[str]]:
             continue
         if re.search(r"\.(sha\d*|sha256sum|sig|asc|minisig|sbom|json|txt|deb|rpm|apk|appimage|zsync|pem|zst|md5)$", name):
             continue
+        if re.search(r"(^|[._-])(symbols?|debug|dbg|debuginfo|pdbs?|src|source|sdk|headers|dev|devel|unsigned)([._-]|$)", name):
+            continue
         archive = bool(re.search(r"\.(tar\.(gz|xz|bz2)|tgz|txz|zip)$", name))
         if not archive and "." in re.sub(r"v?\d+(\.\d+)+", "", name):
             continue
         good.append(("linux" not in name, "musl" in name, not archive, len(name), asset))
     good.sort(key=lambda g: g[:4])
-    return (good[0][4] if good else None), names
+    return [g[4] for g in good], names
 
 
-def _asset_plan(repo: str, release: object, arch: str, plan: dict) -> bool:
-    """Fertiges Programm, .deb-Paket oder .jar aus dem neuesten Release."""
-    asset, _ = pick_asset(release, arch)
+def _asset_plan(repo: str, release: object, arch: str, plan: dict, probe) -> bool:
+    """Fertiges Programm, .deb-Paket, AppImage oder .jar aus dem neuesten Release."""
+    # Der Name allein kann täuschen: hineinsehen, bevor hunderte MB geladen werden.
+    asset = next((a for a in pick_assets(release, arch)[0][:4] if probe(a.get("browser_download_url") or "", a["name"], arch) is not False), None)
     assets = [a for a in (release.get("assets") or [] if isinstance(release, dict) else []) if isinstance(a, dict) and isinstance(a.get("name"), str)]
     debian = "arm64" if arch == "aarch64" else "amd64"
     kind, start = "binary", {"label": repo, "argv": ["{binary}"], "file": "", "cwd": "auto"}
     if not asset:
         asset = next((a for a in assets if re.search(rf"(?:{debian}|{arch}|_all)\.deb$", a["name"].lower())), None)
         kind, start = "apt", {**start, "cwd": "results"}
+    if not asset:
+        asset = next((a for a in assets if a["name"].lower().endswith(".appimage") and re.search(r"(aarch64|arm64)" if arch == "aarch64" else r"(x86_64|amd64|x64)", a["name"].lower())), None)
+        kind = "binary"
+        if asset:
+            plan["gui"] = plan["gui"] or "AppImage"
     if not asset:
         jars = [a for a in assets if a["name"].lower().endswith(".jar") and not re.search(r"sources|javadoc|(windows|darwin|macos|x86_64|amd64)", a["name"].lower())]
         asset = min(jars, key=lambda a: len(a["name"]), default=None)
@@ -636,11 +664,9 @@ def _debian_plan(repo: str, debian: dict | None, plan: dict) -> bool:
 
 
 def _why_not(release: object, arch: str, plan: dict, compiled: str) -> bool:
-    _, names = pick_asset(release, arch)
+    _, names = pick_assets(release, arch)
     text = " ".join(names).lower()
-    if re.search(r"(aarch64|arm64)[^ ]*\.appimage", text):
-        reason = "Dieses Programm gibt es für ARM64 nur als AppImage. Das kommt frühestens mit Phase 3."
-    elif re.search(r"linux[^ ]*(x86_64|amd64|x64)|(x86_64|amd64|x64)[^ ]*linux|amd64\.deb|\.appimage", text):
+    if re.search(r"linux[^ ]*(x86_64|amd64|x64)|(x86_64|amd64|x64)[^ ]*linux|amd64\.deb|\.appimage", text):
         reason = "Dieses Programm gibt es für Linux nur mit Intel/AMD-Prozessor (x86_64), nicht für ARM64. Auf deinem Tablet läuft es nicht."
     elif re.search(r"\.(exe|msi)\b", text):
         reason = "Dieses Programm gibt es nur für Windows. Auf deinem Tablet läuft es nicht."
@@ -685,7 +711,7 @@ def _warn_limits(project: Project, plan: dict) -> None:
 
 
 def analyze(root: Path, repo: str, *, fetch: Fetch, python: str, arch: str, release: object = None, peek=lambda url: None,
-            apt_names: set[str] | None = None, names: list[str] | None = None, debian: dict | None = None) -> dict:
+            apt_names: set[str] | None = None, names: list[str] | None = None, debian: dict | None = None, probe=lambda url, name, arch: None) -> dict:
     project = Project(root, names)
     plan: dict = {"kind": None, "starts": [], "packages": [], "apt": [], "notes": [], "blockers": [], "gui": "", "install": {}, "fields": [], "tools": []}
     compiled = next((lang for file, lang in (("Cargo.toml", "Rust"), ("go.mod", "Go"), ("CMakeLists.txt", "C/C++"), ("meson.build", "C"), ("configure.ac", "C"), ("Makefile", "C"), ("pom.xml", "Java"), ("build.gradle", "Java"), ("build.gradle.kts", "Java/Kotlin"), ("Package.swift", "Swift"), ("pubspec.yaml", "Dart"))
@@ -693,7 +719,11 @@ def analyze(root: Path, repo: str, *, fetch: Fetch, python: str, arch: str, rele
     native = compiled in ("Rust", "Go", "C/C++", "C") and not ({"pyproject.toml", "setup.py", "requirements.txt"} & project.top)
 
     def prebuilt() -> bool:
-        return _asset_plan(repo, release, arch, plan) or _debian_plan(repo, debian, plan)
+        plan["gui"] = _native_gui(project)
+        if _asset_plan(repo, release, arch, plan, probe):
+            return True
+        plan["gui"] = ""
+        return _debian_plan(repo, debian, plan)
 
     def from_source() -> bool:
         built = (compiled == "Go" and _go_plan(project, repo, plan)) or (compiled == "Rust" and _rust_plan(project, repo, plan))
@@ -702,7 +732,9 @@ def analyze(root: Path, repo: str, *, fetch: Fetch, python: str, arch: str, rele
         return built
 
     python_plan = (lambda: False) if native else lambda: _python_plan(project, repo, fetch, python, arch, plan, peek)
-    done = ((native and (prebuilt() or from_source())) or python_plan() or ("package.json" in project.top and _node_plan(project, plan))
+    # Electron und Tauri: Das fertige Paket ist viel kleiner und schneller als selbst zu bauen.
+    packaged = "package.json" in project.top and bool(_native_gui(project))
+    done = ((packaged and prebuilt()) or (native and (prebuilt() or from_source())) or python_plan() or ("package.json" in project.top and _node_plan(project, plan))
             or (not compiled and _script_plan(project, repo, plan)) or (not native and (prebuilt() or from_source())) or _why_not(release, arch, plan, compiled))
     if not done:
         other = next((system for ext, system in OTHER_SYSTEMS.items() if any(f.endswith(ext) or f"{ext}/" in f for f in project.files)), "")
@@ -729,7 +761,7 @@ def analyze(root: Path, repo: str, *, fetch: Fetch, python: str, arch: str, rele
             start["fields"] = forms.unique([*fields_for(project, start), *settings])
         _warn_limits(project, plan)
         if plan["gui"]:
-            plan["notes"].append(f"Das Programm hat ein eigenes Fenster ({plan['gui']}). Installieren geht schon, starten kannst du es erst ab Phase 3.")
+            plan["notes"].append(f"Das Programm hat ein eigenes Fenster ({plan['gui']}). Es öffnet sich im Linux-Desktop, dafür schaltet TabDesk zur App Termux:X11 um.")
         if ".gitmodules" in project.top and plan["kind"] not in ("binary", "apt"):
             plan["notes"].append("Das Projekt bindet weitere Projekte ein, die TabDesk nicht mitlädt.")
     return plan
@@ -739,9 +771,12 @@ def elf_arch(path: Path) -> str:
     """Für welchen Prozessor ist diese Programmdatei? Leer, wenn es keine ist."""
     try:
         with open(path, "rb") as handle:
-            head = handle.read(20)
+            return elf_head(handle.read(20))
     except OSError:
         return ""
+
+
+def elf_head(head: bytes) -> str:
     if len(head) < 20 or head[:4] != b"\x7fELF":
         return ""
     return {183: "aarch64", 62: "x86_64", 40: "arm", 3: "i686"}.get(int.from_bytes(head[18:20], "little"), "unbekannt")

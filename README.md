@@ -2,7 +2,7 @@
 
 Eine Desktop-Oberfläche für dein Android-Tablet: Dateien verwalten, Programme von GitHub installieren und bedienen, alles per Finger, S Pen, Maus oder Tastatur. Gebaut für das Samsung Galaxy Tab S10+ mit Termux und Debian, ohne Root.
 
-**Stand: Phase 2 von 3.** Fertig sind Desktop, Dateimanager, Programme von GitHub installieren und starten, Terminal, Downloads und die Übersicht der laufenden Programme. Programme mit eigenem Fenster kommen in Phase 3.
+Enthalten sind Desktop, Dateimanager, Programme von GitHub installieren und starten, Terminal, Downloads, die Übersicht der laufenden Programme und ein Linux-Desktop für Programme mit eigenem Fenster.
 
 ## Wichtig zur Sicherheit
 
@@ -20,7 +20,7 @@ Beide Apps müssen **aus derselben Quelle** kommen. Android prüft die Unterschr
 | GitHub | [Termux](https://github.com/termux/termux-app/releases) | [Termux:Widget](https://github.com/termux/termux-widget/releases) |
 
 - **Termux ist schon installiert?** Behalte es und nimm Termux:Widget aus derselben Quelle. Woher eine App kommt, steht unter Einstellungen → Apps → Termux ganz unten.
-- **Du fängst neu an?** GitHub hat einen Vorteil für Phase 3: Nur damit gibt es eine Termux:X11-Variante, die Android im Hintergrund nicht ausbremst.
+- **Du fängst neu an?** GitHub hat einen Vorteil für Programme mit eigenem Fenster: Nur damit gibt es eine Termux:X11-Variante, die Android im Hintergrund nicht ausbremst.
 - Die Quelle später zu wechseln heißt, Termux zu löschen, und damit auch alles, was darin liegt.
 - Fragt Android nach „Unbekannte Apps installieren“, erlaube es für deinen Browser.
 
@@ -97,14 +97,37 @@ Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auc
 |---|---|
 | Python-Programme | Ja, jedes in seiner eigenen Umgebung |
 | Node.js-Programme, Shell-Skripte | Ja |
-| Fertige Linux-Programme für ARM64 aus GitHub-Releases | Ja |
-| Programme mit eigenem Fenster | Installieren ja, starten ab Phase 3 |
+| Fertige Linux-Programme für ARM64 aus GitHub-Releases, auch AppImage | Ja |
+| Programme mit eigenem Fenster | Ja, im Linux-Desktop. 3D läuft ohne Grafikchip und ist deshalb langsam |
 | Nur Windows, macOS, Intel/AMD oder Docker | Nein |
 | .deb-Pakete für ARM64 und Java-Programme (.jar) aus GitHub-Releases | Ja |
 | Quelltext in Go oder Rust | Ja, TabDesk baut ihn. Rust dauert oft 5 bis 30 Minuten |
 | Quelltext in C, C++, Java und anderen Sprachen ohne fertige Datei | Nur wenn Debian das Programm hat |
 | Server, die zwingend eine Datenbank wie PostgreSQL brauchen | Nur wenn du sie selbst einrichtest |
 | Programme, die sich selbst abschotten (Sandbox, eigene Benutzer) | Meist nein, das geht ohne Root nicht |
+
+## Programme mit eigenem Fenster
+
+Sie laufen im Linux-Desktop XFCE. Angezeigt wird er von der App **Termux:X11**. TabDesk startet beides bei Bedarf und wechselt dorthin.
+
+**Einmal einrichten:** Symbol **Linux-Desktop** auf dem Schreibtisch antippen.
+1. **App laden** antippen, die geladene Datei öffnen und **Installieren** wählen. TabDesk nimmt von selbst die Variante, die zu deinem Termux passt.
+2. **Installieren** antippen. Das lädt etwa 150 MB und braucht rund 600 MB Platz.
+
+**Benutzen:** Starte das Programm wie jedes andere über sein Symbol.
+
+| Im Linux-Desktop | So geht es |
+|---|---|
+| Klicken | antippen |
+| Rechtsklick | mit zwei Fingern tippen |
+| Scrollen | mit zwei Fingern wischen |
+| Tastatur zeigen | Zurück-Geste |
+| Fenster ragt heraus | doppelt auf die Titelleiste tippen |
+| Zurück zu TabDesk | unten links, das Programm läuft weiter |
+
+Schließt du das Programm, landest du wieder in TabDesk. In den Fenstern zum Öffnen und Speichern stehen deine TabDesk-Ordner links in der Leiste. Ist alles zu klein oder zu groß, ändere es im Fenster **Linux-Desktop**.
+
+Der Linux-Desktop läuft weiter, bis du ihn unter **Laufende Programme** stoppst oder TabDesk beendest.
 
 ## Wenn etwas nicht klappt
 
@@ -117,6 +140,8 @@ Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auc
 | „Bitte über den Startknopf öffnen“ | Genau das tun. Der Browser wurde gewechselt oder seine Daten wurden gelöscht. |
 | Installation bricht ab | Im Fenster steht der Grund. Es bleibt nichts Halbes zurück. |
 | Programm wird „von Android beendet“ | Schritt 2, „Untergeordnete Prozesse“, oder das Programm braucht zu viel RAM. |
+| Termux:X11 bleibt schwarz | Unter „Laufende Programme“ den Linux-Desktop stoppen und das Programm neu starten. |
+| Der Wechsel zu Termux:X11 klappt nicht | „Über anderen Apps einblenden“ für Termux erlauben. |
 | Unklar, was fehlt | TabDesk → Einstellungen → Systemcheck, oder `tabdesk check` in Termux. |
 
 Befehle in Termux: `tabdesk` (starten), `tabdesk stop`, `restart`, `status`, `check`, `log`, `update`.
@@ -124,6 +149,8 @@ Befehle in Termux: `tabdesk` (starten), `tabdesk stop`, `restart`, `status`, `ch
 ## Bekannte Grenzen
 
 - Ob ein Programm wirklich läuft, zeigt erst der Versuch. Die Prüfung vorher erkennt nur bekannte Hindernisse.
+- Programme im Linux-Desktop haben keinen Ton und keine Grafikbeschleunigung.
+- Browser und Electron-Programme laufen ohne ihre eigene Abschottung, die geht ohne Root nicht. Besuche damit keine fremden Webseiten, nimm dafür den Browser von Android.
 - Private GitHub-Projekte gehen nicht.
 - Protokolle: die letzten 20 pro Programm, höchstens 10 MB je Start.
 - 7Z- und RAR-Archive öffnet TabDesk nicht selbst, nur über „Mit Android-App öffnen“.
@@ -139,6 +166,7 @@ tabdesk/security.py   Token und signierte Links   tabdesk/platforms/   alles Ter
 tabdesk/analyze.py    Projekte untersuchen        tabdesk/forms.py     Formulare aus argparse, click, typer
 tabdesk/programs.py   Installieren, Starten       tabdesk/runner.py    Terminal, Ausgabe, Protokolle
 tabdesk/toolchains.py Node.js, Go, Rust laden     tabdesk/diagnose.py  Fehlermeldungen erklären
+tabdesk/desktop.py    XFCE und Termux:X11         tabdesk/x11session.py  X-Server und XFCE zusammen
 tabdesk/procs.py      Prozesse, CPU und RAM       tabdesk/web.py       Downloads
 install.sh, scripts/  Einrichtung und Befehl      tests/               pytest und Bedienungstests
 ```

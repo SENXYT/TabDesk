@@ -10,6 +10,7 @@ import { canView, view } from './viewer.js';
 import { live, mayQuit, openRuns, openTerminal } from './runs.js';
 import { openProgram, openStore, programs, suitable } from './programs.js';
 import { connectDownloads, openDownloads } from './downloads.js';
+import { connectDesktop, openDesktop } from './desktop.js';
 
 const state = { info: null, settings: null, install: null };
 export const info = () => state.info;
@@ -152,6 +153,7 @@ function openHelp() {
       topic('Mit Maus und Tastatur', 'Doppelklick öffnet, Rechtsklick zeigt das Menü. Strg+C, Strg+X und Strg+V funktionieren wie gewohnt, Entf löscht, F2 benennt um.'),
       topic('Programme installieren', 'Kopiere im Browser den Link eines GitHub-Projekts und füge ihn unter „Programme“ ein. TabDesk zeigt dir vorher, was installiert wird und ob es auf deinem Tablet läuft.', 'Braucht ein Programm eine Datei, tippst du sie einfach an. Passt das Formular nicht, änderst du es unter „Anpassen“.'),
       topic('Programm fragt im Terminal nach einer Datei?', 'Tippe unter dem Terminal auf „Datei einfügen“, wähle die Datei und tippe auf „Senden“.'),
+      topic('Programme mit eigenem Fenster', 'Sie öffnen sich im Linux-Desktop in der App Termux:X11. TabDesk wechselt beim Starten von selbst dorthin. Schließt du das Programm, bist du wieder hier.', 'Unten links steht dort „Zurück zu TabDesk“. Die Zurück-Geste zeigt die Tastatur, Tippen mit zwei Fingern ist ein Rechtsklick.'),
       topic('Fenster', 'Ziehe ein Fenster an den linken oder rechten Rand für eine Bildschirmhälfte, nach oben für die volle Größe.'),
       topic('Wo liegen meine Dateien?', 'Im Ordner „TabDesk“ auf dem Tablet. Du findest ihn auch in der Samsung-App „Eigene Dateien“ unter „Interner Speicher“.'),
       topic('Gut zu wissen: Programme sind nicht eingesperrt', 'Programme laufen in Debian über proot. Das ist keine Sandbox: Ein bösartiges Programm könnte auf alles zugreifen, was Termux darf, auch auf deine Fotos und Dateien. Installiere nur Programme, denen du vertraust.')),
@@ -163,6 +165,7 @@ const BUILT_IN = [
   { id: 'store', name: 'Programme', words: 'installieren github store laden app', pinned: true, open: () => openStore() },
   { id: 'terminal', name: 'Terminal', words: 'konsole befehl bash debian linux', pinned: true, open: openTerminal },
   { id: 'runs', name: 'Laufende Programme', words: 'taskmanager prozesse cpu ram stoppen', pinned: true, open: openRuns },
+  { id: 'desktop', name: 'Linux-Desktop', words: 'xfce termux x11 fenster', open: () => openDesktop() },
   { id: 'downloads', name: 'Downloads', words: 'laden link herunterladen', open: openDownloads },
   { id: 'trash', name: 'Papierkorb', words: 'gelöscht wiederherstellen müll', open: openTrash },
   { id: 'settings', name: 'Einstellungen', words: 'dunkel hell systemcheck größe theme hintergrund', open: openSettings },
@@ -178,5 +181,6 @@ export const apps = () => [...BUILT_IN, ...programs().map((p) => ({
 export const openEntry = (entry) => (entry.dir ? openFiles(entry.path) : openViewer(entry, [entry]));
 
 live.addEventListener('show-files', (e) => openFiles(e.detail));
+connectDesktop({ saveSettings });
 connectDownloads({ openEntry, openStore });
 connect({ openFile, openWith, openTrash, pickFiles, info, settings, saveSettings });

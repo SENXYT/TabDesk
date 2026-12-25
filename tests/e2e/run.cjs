@@ -39,7 +39,7 @@ async function finger(page) {
 
 test('Anmeldung entfernt den Startcode aus der Adresse', false, async (p) => {
   assert.equal(new URL(p.url()).hash, '');
-  assert.equal(await p.locator('.desk-icon').count(), 8);
+  assert.equal(await p.locator('.desk-icon').count(), 9);
   await shot(p, 'schreibtisch');
   await p.reload();
   await p.locator('.start').waitFor();
@@ -401,6 +401,34 @@ test('Download über Link', false, async (p, root) => {
     await load('https://github.com/ich/bild-info');
     await win(p, 'Programme').getByRole('button', { name: 'Installieren', exact: true }).waitFor();
   } finally { server.closeAllConnections(); server.close(); }
+});
+
+test('Linux-Desktop: einrichten, öffnen, wechseln, beenden', false, async (p) => {
+  const status = { app: false, installed: false, running: null, setup: null, apk: 'https://example.org/x.apk', size: 'normal' };
+  await p.route('**/api/desktop', (r) => r.fulfill({ json: status }));
+  await p.locator('.desk-icon', { hasText: 'Linux-Desktop' }).click();
+  const w = win(p, 'Linux-Desktop');
+  await w.locator('.setup-step').nth(1).waitFor();
+  assert.equal(await w.locator('a.button').getAttribute('href'), status.apk);
+  await shot(p, 'linux-einrichten');
+  // App installiert, zurück aus Android: Die Anzeige merkt es selbst.
+  status.app = true;
+  await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await w.locator('.setup-step.done').waitFor();
+  await p.unroute('**/api/desktop');
+  await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const start = w.locator('button', { hasText: 'Linux-Desktop öffnen' });
+  if (!await start.waitFor({ timeout: 4000 }).then(() => true, () => false)) return; // ohne XFCE auf diesem Rechner
+  await shot(p, 'linux-desktop');
+  await start.click();
+  await w.locator('button', { hasText: 'Zum Linux-Desktop wechseln' }).waitFor();
+  await p.locator('.pin[title="Laufende Programme"]').click();
+  const row = win(p, 'Laufende Programme').locator('.run-row', { hasText: 'Linux-Desktop' });
+  await row.locator('button[aria-label="Zum Fenster wechseln"]').waitFor();
+  await shot(p, 'linux-laeuft');
+  await win(p, 'Laufende Programme').locator('button[aria-label="Schließen"]').click();
+  await w.locator('button', { hasText: 'Beenden' }).click();
+  await start.waitFor();
 });
 
 test('Abfragen liegen immer vor den Fenstern', false, async (p) => {

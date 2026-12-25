@@ -13,6 +13,7 @@ from flask import Flask, Response, jsonify, request, send_file, send_from_direct
 from werkzeug.exceptions import HTTPException
 
 from . import __version__, archives, config, procs, thumbs, web
+from .desktop import Desktop
 from .errors import NotFound, UserError, from_os_error
 from .files import FileStore
 from .jobs import Jobs
@@ -59,9 +60,10 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     settings = config.Settings(state / "settings.json")
     cache = state / "vorschau"
     runner = Runner(state / "logs", port)
-    programs = Programs(platform, state, store, runner)
+    desktop = Desktop(platform, state, runner, settings)
+    programs = Programs(platform, state, store, runner, desktop)
     app.extensions["tabdesk"] = {"auth": auth, "store": store, "trash": trash, "jobs": jobs, "settings": settings,
-                                 "runner": runner, "programs": programs}
+                                 "runner": runner, "programs": programs, "desktop": desktop}
 
     def housekeeping() -> None:
         try:
@@ -334,6 +336,20 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     @app.post("/api/terminal")
     def terminal():
         return jsonify(programs.terminal().summary())
+
+    # --- Linux-Desktop ----------------------------------------------------------
+
+    @app.get("/api/desktop")
+    def desktop_status():
+        return jsonify(desktop.status())
+
+    @app.post("/api/desktop/setup")
+    def desktop_setup():
+        return jsonify(desktop.setup(programs.apt_names()).summary())
+
+    @app.post("/api/desktop/open")
+    def desktop_open():
+        return jsonify(desktop.open())
 
     @app.post("/api/runs/poll")
     def runs_poll():

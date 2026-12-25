@@ -352,3 +352,14 @@ label.switch input:focus-visible + span { outline: 2px solid var(--accent); outl
 
 .run-advice { margin: 0 8px 8px; flex: none; max-height: 45%; overflow: auto; }
 .run-advice .button { margin-top: 8px; }
+
+/* Linux-Desktop einrichten */
+.page > .setup-step { display: flex; gap: 14px; padding: 16px; border-radius: 16px; background: var(--bg2); }
+.setup-step > div { flex: 1; min-width: 0; }
+.setup-step p { margin: 6px 0 12px; }
+.setup-step a.button { text-decoration: none; }
+.step-mark { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-weight: 700; }
+.setup-step.done .step-mark { background: var(--ok); }
+.linux { gap: 1rem; }
+.linux ul { margin: 0; padding-left: 20px; }
+.linux li { margin: 6px 0; }

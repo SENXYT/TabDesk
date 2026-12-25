@@ -20,6 +20,7 @@ const LINE = {
   moon: '<path d="M19.500 14.500A8 8 0 019.500 4.500a8 8 0 1010 10z"/>', check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>', plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>',
   move: '<path d="M3.500 17.500v-11A1.500 1.500 0 015 5h4l2 2.500h8A1.500 1.500 0 0120.500 9v8.500A1.500 1.500 0 0119 19H5a1.500 1.500 0 01-1.500-1.500zM8.500 13.200h6.500M12.700 10.700l2.500 2.500-2.500 2.500"/>',
   files: '<path d="M3.500 18V7A2 2 0 015.500 5H9l2.200 2.500h7.300a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2zM3.500 11h17"/>',
+  desktop: '<rect x="3.500" y="5" width="17" height="11.500" rx="2"/><path d="M9 20h6M12 16.500V20"/>',
   store: '<path d="M12 3.800l7.300 4.100v8.200L12 20.200l-7.300-4.100V7.900zM4.700 7.900L12 12l7.300-4.100M12 12v8.200"/>', terminal: '<path d="M5.500 7.500l4.500 4.500-4.500 4.500M12.500 17h6"/>',
   runs: '<path d="M3.500 12.500h4L10 6l4 12 2.500-5.500h4"/>', play: '<path d="M8 5.500v13l10.500-6.500z"/>', stop: '<rect x="6.500" y="6.500" width="11" height="11" rx="2" fill="currentColor"/>',
   send: '<path d="M5 12h13M12.500 6.500L18 12l-5.500 5.500"/>', file: '<path d="M7 4h7l4 4v12H7zM14 4v4h4"/>', globe: '<circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c3 2.500 3.500 6 3.500 8.500s-.500 6-3.500 8.500c-3-2.500-3.500-6-3.500-8.500s.500-6 3.500-8.500z"/>',
@@ -64,7 +65,7 @@ export function fileIcon(kind, name = '') {
 
 const APPS = {
   files: ['#5bb8ff', '#2566e8', 'files'], trash: ['#98a4b5', '#5a6678', 'trash'], settings: ['#8d9bb5', '#46526b', 'settings'], help: ['#5ad6c0', '#0f8f95', 'help'],
-  viewer: ['#c08cff', '#7440dd', 'Bilder'], store: ['#ffb35c', '#f0562f', 'store'], terminal: ['#4a5468', '#171c28', 'terminal'], runs: ['#6fe08f', '#138a5c', 'runs'], downloads: ['#ff8fb0', '#d43a78', 'Downloads'],
+  viewer: ['#c08cff', '#7440dd', 'Bilder'], store: ['#ffb35c', '#f0562f', 'store'], terminal: ['#4a5468', '#171c28', 'terminal'], desktop: ['#5ec8f2', '#3b4fd0', 'desktop'], runs: ['#6fe08f', '#138a5c', 'runs'], downloads: ['#ff8fb0', '#d43a78', 'Downloads'],
 };
 const tile = (light, dark, inner) => {
   const id = `v${++count}`;

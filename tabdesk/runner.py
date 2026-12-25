@@ -101,6 +101,7 @@ class Runner:
         self.own_port = own_port
         self.runs: dict[str, Run] = {}
         self.changed = threading.Condition()
+        self.apt = threading.Lock()
         self.rev = 0
         self.meter = procs.Meter()
 
@@ -161,6 +162,13 @@ class Runner:
                 if callable(step.action):
                     step.action(run)
                     run.code = 0
+                elif "apt-get" in step.action:
+                    # Debian erlaubt nur eine Installation zur gleichen Zeit.
+                    self._wait_for_apt(run)
+                    try:
+                        run.code = self.execute(run, step.action)
+                    finally:
+                        self.apt.release()
                 else:
                     run.code = self.execute(run, step.action)
                 if run.stopping:
@@ -194,6 +202,14 @@ class Runner:
         self._meta(run)
         run.done.set()
         self._bump()
+
+    def _wait_for_apt(self, run: Run) -> None:
+        if self.apt.acquire(blocking=False):
+            return
+        self.write(run, "Wartet, bis eine andere Installation fertig ist …\r\n".encode())
+        while not self.apt.acquire(timeout=0.5):
+            if run.stopping:
+                raise Stopped
 
     def execute(self, run: Run, argv: list[str]) -> int:
         master, slave = pty.openpty()

@@ -25,6 +25,7 @@ from packaging.version import InvalidVersion, Version
 
 from . import analyze, diagnose, forms, procs, web
 from .config import write_private
+from .desktop import Desktop
 from .errors import UserError
 from .files import FileStore, clean_name, safe_name
 from .platforms import Platform
@@ -65,11 +66,11 @@ def parse_repo(text: object) -> tuple[str, str, str]:
 
 
 class Programs:
-    def __init__(self, platform: Platform, state: Path, store: FileStore, runner: Runner,
-                 github: str = "https://github.com", fetch: analyze.Fetch = web.fetch_json, peek=web.peek_archive):
-        self.platform, self.store, self.runner = platform, store, runner
+    def __init__(self, platform: Platform, state: Path, store: FileStore, runner: Runner, desktop: Desktop,
+                 github: str = "https://github.com", fetch: analyze.Fetch = web.fetch_json, peek=web.peek_archive, probe=web.probe_programs):
+        self.platform, self.store, self.runner, self.desktop = platform, store, runner, desktop
         self.dir = state / "programs"
-        self.github, self.fetch, self.peek = github, fetch, peek
+        self.github, self.fetch, self.peek, self.probe = github, fetch, peek, probe
         self.plans: dict[str, dict] = {}
         self.lock = threading.RLock()
 
@@ -250,9 +251,10 @@ class Programs:
             about = about if isinstance(about, dict) else {}
             release = self.fetch(f"https://api.github.com/repos/{owner}/{name}/releases/latest")
             job.advance(0)
-            apt_names = self._apt_names()
+            apt_names = self.apt_names()
             plan = analyze.analyze(folder / "code", name, fetch=self.fetch, python=self.platform.guest_python(), arch=self.platform.arch(), release=release,
-                                   peek=self.peek, apt_names=apt_names, names=names, debian=self._debian_package(owner, name, about.get("homepage"), apt_names))
+                                   peek=self.peek, apt_names=apt_names, names=names, debian=self._debian_package(owner, name, about.get("homepage"), apt_names),
+                                   probe=lambda url, file, arch: self.probe(url, file, arch, analyze.elf_head))
             if update and plan["kind"] in ("binary", "apt") and plan["install"].get("tag") == update.get("tag"):
                 self.discard(plan_id)
                 return {"current": True}
@@ -319,7 +321,7 @@ class Programs:
             steps += [Step("Debian-Pakete installieren", self._debian(["apt-get", "install", "-y", "--no-install-recommends", *apt], "/", APT_ENV))]
         if plan["kind"] == "python":
             pip = self._pip(venv)
-            site = ["--system-site-packages"] if "python3-tk" in plan["apt_chosen"] else []
+            site = ["--system-site-packages"] if {"python3-tk", "python3-gi"} & set(plan["apt_chosen"]) else []
             if how.get("python"):
                 steps += self._python_steps(plan, how["python"], venv, code)
             else:
@@ -343,6 +345,10 @@ class Programs:
             steps.append(Step("Programm suchen", lambda run: self._find_apt_program(plan, run)))
         elif kind == "binary":
             steps.append(Step("Fertiges Programm laden", lambda run: self._load_binary(plan, run)))
+            if how["name"].lower().endswith(".appimage"):
+                # AppImages hängen sich sonst selbst als Laufwerk ein, das geht ohne Root nicht.
+                steps += [Step("AppImage entpacken", self._debian([f"{code}/programm.AppImage", "--appimage-extract"], code)),
+                          Step("Aufräumen", self._debian(["rm", "-f", "--", f"{code}/programm.AppImage"], "/"))]
         for extra in plan.get("added", []):
             if extra["kind"] == "pip" and kind == "python":
                 steps.append(Step("Nachinstalliertes Paket", self._debian([*self._pip(venv), "--", extra["name"]], code)))
@@ -447,7 +453,7 @@ class Programs:
                 Step("Programm bauen", self._debian([f"{base}/cargo/bin/cargo", "install", "--path", how["folder"], "--bin", chosen, "--root", venv, *(["--locked"] if how["locked"] else [])], code, env)),
                 Step("Aufräumen", self._debian(["rm", "-rf", "--", f"{venv}/bau", f"{base}/cargo/registry"], "/"))]
 
-    def _apt_names(self) -> set[str] | None:
+    def apt_names(self) -> set[str] | None:
         """Alle Pakete, die Debian kennt. None, wenn die Liste fehlt."""
         try:
             return set(self.platform.run_debian(["apt-cache", "pkgnames"], timeout=60, cwd="/").stdout.split()) or None
@@ -496,10 +502,16 @@ class Programs:
         code.mkdir()
         listing = self.platform.run_debian(["dpkg", "-L", plan["install"]["package"]], cwd="/").stdout
         found = re.findall(r"^(/(?:usr/(?:local/)?)?(?:s?bin|games)/[\w.+-]+)$", listing, re.M)
+        # Menüeinträge nennen das Programm auch dann, wenn es unter /opt liegt.
+        entries = re.findall(r"^/usr/share/applications/[\w.+-]+\.desktop$", listing, re.M)
+        windows = _menu_programs(self.platform.run_debian(["cat", "--", *entries[:20]], cwd="/").stdout) if entries else []
+        found += [w for w in windows if w not in found and w in listing.splitlines()]
         if not found:
             raise UserError("In dem Debian-Paket ist kein Programm zum Starten.", "Vielleicht ist es nur eine Bibliothek.")
         repo = plan["repo"].lower()
         plan["binary"] = min(found, key=lambda p: (Path(p).name.lower() != repo, repo not in p.lower(), len(p)))
+        if not plan["gui"] and Path(plan["binary"]).name in {Path(w).name for w in windows}:
+            plan["gui"] = "Linux"
         self.runner.write(run, f"Programm gefunden: {plan['binary']}\r\n".encode())
 
     def _load_binary(self, plan: dict, run: Run) -> None:
@@ -509,6 +521,11 @@ class Programs:
         code.mkdir()
         file = code / safe_name(how["name"])
         self._load_file(run, how["url"], file, how["digest"])
+        if file.suffix.lower() == ".appimage":
+            file.rename(code / "programm.AppImage")
+            (code / "programm.AppImage").chmod(0o755)
+            plan["binary"] = "squashfs-root/AppRun"
+            return
         if file.suffix.lower() == ".jar":
             plan["binary"] = file.name
             return
@@ -604,6 +621,8 @@ class Programs:
                     program.update(values=old["values"], extra=old["extra"], installed=old["installed"], updated=time.time())
                     if old["custom"] or old["argv"] == chosen["argv"] and not chosen["fields"]:
                         program.update(argv=old["argv"], cwd=old["cwd"], fields=old["fields"], custom=old["custom"], gui=old["gui"])
+                    if old.get("gui_set"):
+                        program.update(gui=old["gui"], gui_set=True)
                     self._carry_over(old, plan)
                 self._save(program)
                 run.extra["installed"] = plan["id"]
@@ -662,6 +681,8 @@ class Programs:
             if "name" in changes:
                 program["name"] = clean_name(changes["name"])[:60]
             if "gui" in changes:
+                if bool(program["gui"]) != (changes["gui"] is True):
+                    program["gui_set"] = True  # Entscheidung des Nutzers, gilt auch nach Updates
                 program["gui"] = (program["gui"] or "eigenes Fenster") if changes["gui"] is True else ""
             if changes.get("cwd") in ("code", "results"):
                 program["cwd"] = changes["cwd"]
@@ -846,7 +867,7 @@ class Programs:
         values = values if isinstance(values, dict) else {}
         extra = extra if isinstance(extra, str) else ""
         if program["gui"]:
-            raise UserError(f"„{program['name']}“ hat ein eigenes Fenster.", "Solche Programme startet TabDesk ab Phase 3. Stimmt das nicht, schalte unter „Anpassen“ den Punkt „Eigenes Fenster“ aus.", 409, "gui")
+            self.desktop.require()
         args, settings = self.arguments(program, values, extra), self.settings(program, values)
         with self.lock:
             program = self.get(pid)
@@ -863,6 +884,10 @@ class Programs:
         (self.store.root / "Ergebnisse").mkdir(exist_ok=True)
         argv, cwd, env = self._command(program, args)
         env = {**settings, **env}
+        gui = bool(program["gui"])
+        if gui:
+            env = {**self.desktop.program_env(), **env}
+            argv = ["dbus-run-session", "--", *argv]
         before: dict = {}
         code = self._host(pid, program["version"], "code")
 
@@ -870,6 +895,8 @@ class Programs:
             before.update({p.relative_to(code).as_posix(): p.stat().st_mtime_ns for p in self._walk(code)})
 
         def on_end(run: Run) -> None:
+            if gui:
+                self.desktop.back(run)
             try:
                 run.new_files = self.own_files(program, before)
             except OSError:
@@ -878,8 +905,17 @@ class Programs:
             if not run.extra["ok"] and not run.stopping:
                 self._advise(run, python=program["kind"] == "python")
 
-        return self.runner.start(Run(program["name"], "program", [Step("Start", self._debian(argv, cwd, env))], program=pid,
-                                     again=lambda: self._launch(pid, args, settings), on_start=on_start, on_end=on_end))
+        steps = [Step("Start", self._debian(argv, cwd, env))]
+        if gui:
+            steps.insert(0, Step("Linux-Desktop öffnen", self._show_desktop))
+        run = Run(program["name"], "program", steps, program=pid, again=lambda: self._launch(pid, args, settings), on_start=on_start, on_end=on_end)
+        run.extra["gui"] = gui
+        return self.runner.start(run)
+
+    def _show_desktop(self, run: Run) -> None:
+        self.desktop.ensure(run)
+        if not self.desktop.show():
+            self.runner.write(run, "Android hat Termux:X11 nicht nach vorne geholt. Öffne die App „Termux:X11“ bitte selbst.\r\n".encode())
 
     def _advise(self, run: Run, fixable: bool = True, python: bool = False) -> None:
         advice = diagnose.explain(bytes(run.data), run.code)
@@ -898,6 +934,13 @@ class Programs:
         program = self.get(run.program)
         if self.runner.active(program["id"]):
             raise UserError(f"„{program['name']}“ läuft gerade.", "Stoppe das Programm zuerst.", 409, "running")
+        if fix["kind"] == "gui":
+            self.desktop.require()
+            with self.lock:
+                program = self.get(program["id"])
+                program.update(gui=program["gui"] or "eigenes Fenster", gui_set=True)
+                self._save(program)
+            return run.again()
         if fix["kind"] == "pip":
             steps = [Step(f"{fix['name']} installieren", self._debian([*self._pip(self._guest(program["id"], program["version"], "venv")), "--", fix["name"]], "/"))]
         else:
@@ -952,6 +995,20 @@ class Programs:
                 best = max(fields, key=lambda f: (ext in f["accept"], f["required"], not f["flag"]))
                 result.append({"id": program["id"], "name": program["name"], "field": best["id"], "command": best["command"], "many": best["type"] == "files", "exact": ext in best["accept"]})
         return sorted(result, key=lambda p: not p["exact"])
+
+
+def _menu_programs(entries: str) -> list[str]:
+    """Programme aus Menüeinträgen (.desktop), die ein eigenes Fenster haben."""
+    found = []
+    for entry in re.split(r"(?m)^\[Desktop Entry\]\s*$", entries)[1:]:
+        entry = re.split(r"(?m)^\[", entry)[0]
+        command = re.search(r"^Exec=(.+)$", entry, re.M)
+        if command and not re.search(r"^Terminal=true", entry, re.M | re.I):
+            try:
+                found += shlex.split(command[1])[:1]
+            except ValueError:
+                continue
+    return found
 
 
 def _is_env(field: dict) -> bool:

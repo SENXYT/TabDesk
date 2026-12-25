@@ -41,6 +41,7 @@ def github(tmp_path, parts):
     """Lokaler Ersatz für GitHub."""
     programs = parts["programs"]
     programs.github, programs.fetch, programs.peek = str(tmp_path / "github"), lambda url: None, lambda url: None
+    programs.probe = lambda *args: None
 
     def commit(files, name="demo"):
         folder = tmp_path / "github/ich" / name
@@ -252,14 +253,14 @@ def test_guessed_packages_only_known_names(tmp_path):
 
 @pytest.mark.parametrize("names,arch_ok", [
     (["app-linux-arm64.tar.gz", "app-linux-amd64.tar.gz", "app-darwin-arm64.tar.gz", "app-linux-arm64.tar.gz.sha256"], True),
-    (["app_Linux_x86_64.tar.gz"], False), (["setup.exe"], False), (["app-arm64.AppImage"], False),
+    (["app_Linux_x86_64.tar.gz"], False), (["setup.exe"], False), (["app-arm64.AppImage"], True),
 ])
 def test_release_choice(tmp_path, names, arch_ok):
     release = {"tag_name": "v1", "assets": [{"name": n, "browser_download_url": "https://x/" + n, "size": 1} for n in names]}
     plan = check(project(tmp_path, {"Cargo.toml": "", "src/main.rs": ""}), release=release)
     assert (plan["kind"] == "binary") == arch_ok
     if arch_ok:
-        assert plan["install"]["name"] == "app-linux-arm64.tar.gz"
+        assert plan["install"]["name"] == names[0]
     else:
         assert plan["blockers"]
 
@@ -319,6 +320,33 @@ def test_node_and_shell(tmp_path):
 
 def assets(*names):
     return {"tag_name": "v1", "assets": [{"name": n, "browser_download_url": "https://x/" + n, "size": 1} for n in names]}
+
+
+def test_release_names_that_are_no_programs(tmp_path):
+    root = project(tmp_path, {"a.sln": ""})
+    names = ["symbols-arm64.zip", "PowerToysSetup-0.9-arm64.exe", "x-arm64-debug.zip", "sdk_arm64.tar.gz"]
+    plan = check(root, release=assets(*names))
+    assert plan["kind"] is None and "Windows" in plan["blockers"][0]
+    # Der Name passt, der Inhalt nicht: TabDesk sieht vor dem Laden hinein und nimmt die nächste Datei.
+    asked = []
+
+    def probe(url, name, arch):
+        asked.append((name, arch))
+        return name != "x-arm64.zip"
+
+    plan = analyze.analyze(root, "demo", fetch=lambda url: None, python="3.13", arch="aarch64", release=assets("x-arm64.zip", "y-arm64.zip"), probe=probe)
+    assert plan["install"]["name"] == "y-arm64.zip" and {a for _, a in asked} == {"aarch64"}
+    plan = analyze.analyze(root, "demo", fetch=lambda url: None, python="3.13", arch="aarch64", release=assets("x-arm64.zip"), probe=lambda *args: False)
+    assert plan["kind"] is None and plan["blockers"]
+
+
+def test_window_programs(tmp_path):
+    plan = check(project(tmp_path / "a", {"package.json": '{"devDependencies": {"electron": "1"}}'}), release=assets("demo-arm64.AppImage", "demo-x86_64.AppImage"))
+    assert plan["kind"] == "binary" and plan["install"]["name"] == "demo-arm64.AppImage" and plan["gui"] == "Electron"
+    plan = check(project(tmp_path / "b", {"CMakeLists.txt": "find_package(Qt6 REQUIRED)"}), release=assets("demo_arm64.deb"))
+    assert plan["gui"] == "Qt6" and any("Linux-Desktop" in n for n in plan["notes"])
+    plan = check(project(tmp_path / "c", {"main.py": "import gi\ngi.require_version('Gtk', '4.0')\nfrom gi.repository import Gtk, Adw"}))
+    assert plan["gui"] == "GTK" and {"python3-gi", "gir1.2-gtk-4.0", "gir1.2-adw-1"} <= {a["name"] for a in plan["apt"]}
 
 
 def test_deb_and_jar_releases(tmp_path):
@@ -540,6 +568,34 @@ def test_binary_release(client, parts, github, tmp_path, monkeypatch, platform):
     assert wait(parts["runner"], client.post("/api/programs/demo/start").json["id"]).state == "done"
 
 
+def test_program_from_deb_menu_entry(client, parts, github, monkeypatch, platform):
+    from tabdesk.programs import _menu_programs
+    menu = '[Desktop Entry]\nName=Demo\nExec="/opt/Mein Demo/demo" %U\n[Desktop Action x]\nExec=falsch\n[Desktop Entry]\nExec=htop\nTerminal=true\n'
+    assert _menu_programs(menu) == ["/opt/Mein Demo/demo"]
+    listing = "/opt/Mein Demo/demo\n/opt/Mein Demo/chrome-sandbox\n/usr/share/applications/demo.desktop\n"
+    programs, run = parts["programs"], Run("x", "install", [])
+    monkeypatch.setattr(parts["runner"], "write", lambda *args: None)
+    monkeypatch.setattr(platform, "run_debian", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, listing if argv[0] == "dpkg" else menu, ""))
+    (platform.programs_dir() / "demo/v-1/code").mkdir(parents=True)
+    plan = {"id": "demo", "version": "v-1", "repo": "Demo", "gui": "", "install": {"package": "demo"}}
+    programs._find_apt_program(plan, run)
+    assert plan["binary"] == "/opt/Mein Demo/demo" and plan["gui"] == "Linux"
+
+
+def test_appimage_is_unpacked(client, parts, github, monkeypatch, platform):
+    script = b"""#!/bin/sh
+test "$1" = --appimage-extract && mkdir squashfs-root && printf '#!/bin/sh\necho GESTARTET\n' > squashfs-root/AppRun && chmod 755 squashfs-root/AppRun
+"""
+    release = {"tag_name": "v1", "assets": [{"name": f"Demo-{platform.arch()}.AppImage", "browser_download_url": "https://x/y", "size": 1}]}
+    parts["programs"].fetch = lambda url: release if url.endswith("latest") else None
+    monkeypatch.setattr(web, "open_url", lambda url, *a: io.BufferedReader(io.BytesIO(script)))
+    _, run = install(client, parts, github({"package.json": '{"devDependencies": {"electron": "1"}}'}))
+    assert run.state == "done", bytes(run.data).decode()
+    assert client.get("/api/programs/demo").json["gui"] == "Electron"
+    client.http.put("/api/programs/demo", json={"gui": False}, headers=client.headers)
+    assert b"GESTARTET" in wait(parts["runner"], client.post("/api/programs/demo/start").json["id"]).data
+
+
 def test_edit_form_and_command(client, parts, github):
     install(client, parts, github({"main.py": "import sys; print('ARGS', sys.argv[1:])"}))
     fields = [{"label": "Text", "type": "text"}, {"label": "Tempo", "flag": "--tempo", "type": "choice", "choices": ["1", "2"]}, {"label": "Neg", "flag": "--neg", "type": "number"}]
@@ -570,9 +626,10 @@ def test_suitable_programs(client, parts, github):
     assert client.get("/api/suitable", name="x.mp3").json["programs"] == []
 
 
-def test_gui_programs_wait_for_phase_3(client, parts, github):
+def test_gui_programs_need_the_desktop(client, parts, github, platform, monkeypatch):
+    monkeypatch.setattr(platform, "has_x11_server", lambda: False)
     install(client, parts, github({"main.py": "import tkinter"}))
-    assert client.post("/api/programs/demo/start").json["code"] == "gui"
+    assert client.post("/api/programs/demo/start").json["code"] == "desktop_setup"
     client.http.put("/api/programs/demo", json={"gui": False}, headers=client.headers)
     assert client.post("/api/programs/demo/start").status_code == 200
 

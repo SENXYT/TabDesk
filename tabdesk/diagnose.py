@@ -1,6 +1,6 @@
 """Übersetzt typische Fehlermeldungen von Programmen in verständliche Hinweise.
 
-Ergebnis: {title, text} und wenn möglich fix = {kind: "pip"|"apt", name}, das der Nutzer antippen kann.
+Ergebnis: {title, text} und wenn möglich fix = {kind: "pip"|"apt"|"gui", name}, das der Nutzer antippen kann.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ RULES = [
     (r"\b(5432|3306|6379|27017|9200|5672)\b.{0,80}?(?:connection refused|ECONNREFUSED|failed)", _database),
     (r"(?:address already in use|EADDRINUSE|port \d+ is (?:already )?in use)", _say("Der Anschluss ist schon belegt", "Vielleicht läuft das Programm schon. Sieh unter „Laufende Programme“ nach. Sonst kann man meist einen anderen Port einstellen, oft mit „--port“.")),
     (r"(?:bind|listen).{0,60}(?:permission denied|EACCES)", _say("Diesen Anschluss gibt Android nicht frei", "Ports unter 1024 gehen ohne Root nicht. Stelle im Programm einen höheren Port ein, zum Beispiel 8080.")),
-    (r"(?:no display name and no \$DISPLAY|cannot open display|could not connect to display|Missing X server|couldn't connect to display)", _say("Das Programm will ein eigenes Fenster öffnen", "Das kommt mit Phase 3. Schalte unter „Anpassen“ schon „Das Programm hat ein eigenes Fenster“ ein.")),
+    (r"(?:no display name and no \$DISPLAY|Unable to open X display|Can't open display|No available video device|Failed to open display|cannot connect to X server|Missing X server or \$DISPLAY|neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY|cannot open display|could not connect to display|Missing X server|couldn't connect to display)", lambda match: {"title": "Das Programm will ein eigenes Fenster öffnen", "text": "Dafür gibt es den Linux-Desktop.", "fix": {"kind": "gui", "name": "Mit eigenem Fenster starten"}}),
     (r"(?:CUDA|NVIDIA|nvidia-smi).{0,60}(?:not available|not found|not compiled|no .*gpu|failed)", _say("Das Programm braucht eine NVIDIA-Grafikkarte", "Die hat dein Tablet nicht. Gibt es eine Option wie „--device cpu“, geht es damit, aber langsam.")),
     (r"(?:JavaScript heap out of memory|MemoryError|Cannot allocate memory|std::bad_alloc|out of memory)", _say("Der Arbeitsspeicher reicht nicht", "Schließe andere Apps und Programme und versuche es noch einmal.")),
     (r"(?:No space left on device|ENOSPC)", _say("Der Speicher des Tablets ist voll", "Lösche große Dateien oder leere den Papierkorb.")),

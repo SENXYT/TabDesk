@@ -8,6 +8,7 @@ import { filesChanged, runJob } from './files.js';
 import { pickFiles } from './picker.js';
 import { add, allRuns, isActive, live, openLogs, openRun, openRuns } from './runs.js';
 import { linkForm } from './downloads.js';
+import { openDesktop } from './desktop.js';
 
 export const changed = new EventTarget();
 let installed = [];
@@ -20,7 +21,12 @@ export async function loadPrograms() {
 const KIND = { python: 'Python-Programm', node: 'Node.js-Programm', script: 'Shell-Skript', binary: 'Fertiges Linux-Programm', apt: 'Debian-Programm', go: 'Go-Programm', rust: 'Rust-Programm' };
 const act = (label, action, { name, type = '', disabled = false } = {}) => h('button', { type: 'button', class: `button ${type}`, disabled, onclick: () => guard(action) }, name ? icon(name) : null, label);
 
+live.addEventListener('desktop-setup', () => openDesktop('Dieses Programm hat ein eigenes Fenster. Dafür braucht TabDesk noch den Linux-Desktop.'));
 live.addEventListener('ended', async ({ detail: run }) => {
+  if (run.program === 'linux.desktop') {
+    if (run.state !== 'stopped') notify({ title: run.state === 'done' ? 'Der Linux-Desktop ist bereit' : 'Der Linux-Desktop ließ sich nicht einrichten', type: run.state === 'done' ? 'ok' : 'error', action: { label: 'Zeigen', run: () => (run.state === 'done' ? openDesktop() : openRun(run)) } });
+    return;
+  }
   const shown = windows.some((w) => w.runId === run.id && !w.minimized);
   if (run.kind === 'install') {
     await loadPrograms().catch(() => {});
@@ -195,6 +201,7 @@ export async function openProgram(id, prefill = null) {
       form.querySelectorAll('.field-error').forEach((n) => { n.hidden = true; });
       go.disabled = true;
       try { openRun(add(await api.post(`programs/${id}/start`, { values, extra }))); } catch (error) {
+        if (error.code === 'desktop_setup') { openDesktop(`„${program.name}“ hat ein eigenes Fenster. Dafür braucht TabDesk noch den Linux-Desktop.`); return; }
         const at = error.data?.field && [...form.querySelectorAll('.field')].find((n) => n.dataset.field === error.data.field);
         if (!at) throw error;
         at.closest('details')?.setAttribute('open', '');
@@ -202,14 +209,14 @@ export async function openProgram(id, prefill = null) {
         note.hidden = false;
         note.textContent = `${error.message} ${error.hint}`;
         at.scrollIntoView({ block: 'center' });
-      } finally { go.disabled = Boolean(program.gui); }
-    }, { name: 'play', type: 'primary big', disabled: Boolean(program.gui) });
+      } finally { go.disabled = false; }
+    }, { name: 'play', type: 'primary big' });
     const running = h('span', { class: 'quiet' });
     paintRunning = () => { const n = allRuns().filter((r) => r.program === id && r.kind === 'program' && isActive(r)).length; running.replaceChildren(...(n ? [h('button', { type: 'button', class: 'button small', onclick: openRuns }, icon('runs'), n === 1 ? 'Läuft gerade' : `Läuft ${n}-mal`)] : [])); };
     paintRunning();
     body.replaceChildren(...[
       h('header', { class: 'plan-head' }, programIcon(program.name), h('div', {}, h('h2', {}, program.name), program.about ? h('p', {}, program.about) : null, h('code', { class: 'quiet' }, program.command))),
-      program.gui ? h('div', { class: 'callout' }, icon('info'), h('div', {}, h('strong', {}, 'Dieses Programm hat ein eigenes Fenster'), h('p', {}, 'Solche Programme kann TabDesk ab Phase 3 starten. Stimmt das nicht, ändere es unter „Anpassen“.'))) : null,
+      program.gui ? h('div', { class: 'callout' }, icon('info'), h('div', {}, h('strong', {}, 'Dieses Programm hat ein eigenes Fenster'), h('p', {}, 'Beim Starten wechselt TabDesk zum Linux-Desktop. Zurück geht es dort unten links. Stimmt das mit dem Fenster nicht, ändere es unter „Anpassen“.'))) : null,
       commands.length ? h('label', { class: 'field' }, h('strong', {}, 'Was soll das Programm tun?'), h('select', { onchange: (e) => { values[':command'] = e.target.value; paintFields(); } }, commands.map((c) => h('option', { value: c, selected: c === values[':command'] }, c)))) : null,
       program.fields.length ? form : h('p', { class: 'quiet' }, 'Dieses Programm braucht keine Angaben. Fehlt etwas? Unter „Anpassen“ kannst du Felder anlegen.'),
       extraRow, h('div', { class: 'go-row' }, go, running),

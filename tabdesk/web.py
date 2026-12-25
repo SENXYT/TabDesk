@@ -77,6 +77,86 @@ def peek_archive(url: str) -> list[str] | None:
         return None
 
 
+class _Remote(io.RawIOBase):
+    """Datei im Internet, von der nur die gelesenen Stücke geladen werden."""
+
+    BLOCK = 256 * 1024
+
+    def __init__(self, url: str, limit: int):
+        self.url, self.pos, self.left, self.blocks = url, 0, limit, {}
+        self._load(0)
+
+    def _load(self, number: int) -> bytes:
+        if number not in self.blocks:
+            start = number * self.BLOCK
+            with open_url(self.url, headers={"Range": f"bytes={start}-{start + self.BLOCK - 1}", "Accept-Encoding": "identity"}) as response:
+                match = re.fullmatch(r"bytes (\d+)-\d+/(\d+)", response.headers.get("Content-Range") or "")
+                if response.status != 206 or not match or int(match[1]) != start:
+                    raise OSError("Teilabruf nicht möglich")
+                self.size = int(match[2])
+                self.blocks[number] = response.read(self.BLOCK)
+            self.left -= self.BLOCK
+            if self.left < 0:
+                raise OSError("zu viel gelesen")
+        return self.blocks[number]
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self.pos
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        self.pos = max(0, offset + {0: 0, 1: self.pos, 2: self.size}[whence])
+        return self.pos
+
+    def readinto(self, target) -> int:
+        if self.pos >= self.size:
+            return 0
+        chunk = self._load(self.pos // self.BLOCK)[self.pos % self.BLOCK:][:len(target)]
+        target[:len(chunk)] = chunk
+        self.pos += len(chunk)
+        return len(chunk)
+
+
+_NO_PROGRAM = re.compile(r"(\.so(\.[\d.]+)?|\.(exe|dll|pdb|msi|sys|lib|pyd|bat|cmd|ps1|dylib|a|o|h|hpp|c|cpp|rs|go|js|mjs|ts|css|html?|map|json|ya?ml|toml|ini|conf|cfg|xml|xaml|pri|resx?|md|rst|txt|pdf|csv|png|jpe?g|gif|svg|ico|webp|ttf|otf|woff2?|pak|py|pyc|sh|zsh|fish|bash|\d))$", re.I)
+
+
+def probe_programs(url: str, name: str, arch: str, elf, limit: int = 12_000_000) -> bool | None:
+    """Sieht in eine Release-Datei hinein, ohne sie ganz zu laden.
+
+    True: enthält ein Programm für dieses Gerät. False: sicher nicht. None: ließ sich nicht klären.
+    """
+    name = name.lower()
+    try:
+        remote = io.BufferedReader(_Remote(url, limit), 64 * 1024)
+        if name.endswith(".zip"):
+            with zipfile.ZipFile(remote) as archive:
+                # Programme liegen meist oben und haben keine Endung.
+                files = sorted((i for i in archive.infolist() if not i.is_dir() and i.file_size > 1000 and not _NO_PROGRAM.search(i.filename)), key=lambda i: (i.filename.count("/"), -i.file_size))
+                for info in files[:60]:
+                    with archive.open(info) as member:
+                        if elf(member.read(64)) == arch:
+                            return True
+                return False if len(files) <= 60 else None
+        if re.search(r"\.(tar\.\w+|tgz|txz)$", name):
+            with tarfile.open(fileobj=remote, mode="r|*") as archive:
+                for member in archive:
+                    if member.isfile() and member.size > 1000 and not re.search(r"\.so(\.|$)", member.name) and elf(archive.extractfile(member).read(64)) == arch:
+                        return True
+            return False
+        head = remote.read(64)
+        if elf(head) == arch:
+            return True
+        # Andere Pakete und Skripte erkennt erst die Installation.
+        return None if head[:2] == b"#!" or re.search(r"\.(deb|rpm|jar|gz|bz2|xz|zst|7z)$", name) else False
+    except (OSError, ValueError, EOFError, NotImplementedError, RuntimeError, UserError, tarfile.TarError, zipfile.BadZipFile):
+        return None
+
+
 def check_url(text: object) -> str:
     url = text.strip() if isinstance(text, str) else ""
     if url and "://" not in url:
