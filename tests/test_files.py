@@ -1,5 +1,7 @@
 import io
 import os
+import shutil
+import subprocess
 import tarfile
 import zipfile
 
@@ -177,11 +179,69 @@ def test_text_preview(client, root):
     (root / "w.txt").write_bytes("Grüße".encode("cp1252"))
     (root / "b.txt").write_bytes(b"\0\1\2")
     (root / "l.txt").write_text("ä" * 700_000, "utf-8")
-    assert client.get("/api/text", path="/u.txt").json == {"text": "Grüße", "truncated": False}
+    assert client.get("/api/text", path="/u.txt").json.items() >= {"text": "Grüße", "truncated": False, "encoding": "utf-8", "eol": "\n"}.items()
     assert client.get("/api/text", path="/w.txt").json["text"] == "Grüße"
     assert client.get("/api/text", path="/b.txt").status_code == 415
     long = client.get("/api/text", path="/l.txt").json
     assert long["truncated"] and set(long["text"]) == {"ä"}
+
+
+def test_text_editor_saves_safely(client, root):
+    def save(path, **body):
+        return client.http.put("/api/text", json={"path": path, **body}, headers=client.headers)
+
+    file = client.post("/api/text", path="/Dokumente", name="Neu.txt").json["path"]
+    assert file == "/Dokumente/Neu.txt" and client.post("/api/text", path="/Dokumente", name="Neu.txt").json["code"] == "exists"
+    first = client.get("/api/text", path=file).json
+    saved = save(file, text="Grüße\n", stamp=first["stamp"], encoding="utf-8", eol="\n").json
+    assert (root / "Dokumente/Neu.txt").read_text("utf-8") == "Grüße\n"
+    assert save(file, text="x", stamp=first["stamp"]).json["code"] == "changed", "zwischendurch geändert"
+    assert save(file, text="y", stamp=saved["stamp"]).status_code == 200 and save(file, text="z", stamp=None).status_code == 200
+    # Zeilenenden und Kodierung einer Windows-Datei bleiben, bis ein Zeichen nicht mehr passt.
+    (root / "w.txt").write_bytes("Grüße\r\nEnde".encode("cp1252"))
+    old = client.get("/api/text", path="/w.txt").json
+    assert (old["encoding"], old["eol"]) == ("cp1252", "\r\n")
+    new = save("/w.txt", text="Grüße\nNeu", stamp=old["stamp"], encoding="cp1252", eol="\r\n").json
+    assert (root / "w.txt").read_bytes() == "Grüße\r\nNeu".encode("cp1252")
+    assert save("/w.txt", text="日本", stamp=new["stamp"], encoding="cp1252").json["encoding"] == "utf-8"
+    for bad in ("/../x", "/.Papierkorb/x", "/Bilder", "/fehlt.txt"):
+        assert save(bad, text="x", stamp=None).status_code >= 400, bad
+    assert not [n for n in os.listdir(root) if n.startswith(TEMP_PREFIX)]
+
+
+SEVEN = shutil.which("7zz") or shutil.which("7z")
+
+
+@pytest.mark.skipif(not SEVEN, reason="7-Zip fehlt")
+def test_7z_and_passwords(client, root, tmp_path):
+    source = tmp_path / "quelle"
+    (source / "Unter").mkdir(parents=True)
+    (source / "Unter/Grüße.txt").write_text("hallo")
+    (source / "a:b?.txt").write_text("name")
+    (source / "link").symlink_to("/etc/passwd")
+    pack = lambda name, *args: subprocess.run([SEVEN, "a", "-bd", *args, str(root / name), "."], cwd=source, check=True, capture_output=True)  # noqa: E731
+    pack("p.7z", "-snl")
+    pack("geheim.7z", "-pabc", "-mhe=on")
+    pack("aes.zip", "-pabc", "-mem=AES256")
+    assert client.job(client.post("/api/extract", path="/p.7z"))["result"] == "/p"
+    assert sorted(p.relative_to(root / "p").as_posix() for p in (root / "p").rglob("*") if p.is_file()) == ["Unter/Grüße.txt", "a_b_.txt"]
+    assert not (root / "p/link").is_symlink()
+    for name in ("geheim.7z", "aes.zip"):
+        assert client.job(client.post("/api/extract", path=f"/{name}"))["error"]["code"] == "encrypted"
+        wrong = client.job(client.post("/api/extract", path=f"/{name}", password="falsch"))
+        assert wrong["error"]["code"] == "encrypted" and "stimmt nicht" in wrong["error"]["error"]
+        done = client.job(client.post("/api/extract", path=f"/{name}", password="abc"))["result"]
+        assert (root / done.strip("/") / "Unter/Grüße.txt").read_text() == "hallo"
+    data = (root / "p.7z").read_bytes()
+    (root / "kaputt.7z").write_bytes(data[: len(data) // 2])
+    assert client.job(client.post("/api/extract", path="/kaputt.7z"))["error"]["code"] == "broken_archive"
+    assert not (root / "kaputt").exists() and not list((tmp_path / "state").glob("entpacken-*"))
+
+
+def test_7z_without_tool_explains(client, root, platform, monkeypatch):
+    (root / "x.7z").write_bytes(b"7z\xbc\xaf\x27\x1c")
+    monkeypatch.setattr(type(platform), "seven_zip", lambda self: None)
+    assert client.job(client.post("/api/extract", path="/x.7z"))["error"]["code"] == "no_tool"
 
 
 def upload(client, name, data, **kw):

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import mimetypes
 import os
 import re
 import secrets
@@ -23,7 +24,7 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-from . import analyze, diagnose, forms, procs, web
+from . import analyze, catalog, diagnose, forms, procs, web
 from .config import write_private
 from .desktop import Desktop
 from .errors import UserError
@@ -133,7 +134,7 @@ class Programs:
             return
         found = [(f, [v.name for v in f.iterdir() if re.fullmatch(r"v-[0-9a-f]{8}", v.name)]) for f in base.iterdir() if f.is_dir()]
         with self.lock:
-            used = {(p["id"], p["version"]) for p in [*self.list(), *self.plans.values()]}
+            used = {(p["id"], p["version"]) for q in [*self.list(), *self.plans.values()] for p in (q, q.get("previous")) if p}
         for folder, versions in found:
             for version in versions:
                 if (folder.name, version) not in used:
@@ -147,7 +148,7 @@ class Programs:
     def _trim_tools(self) -> None:
         with self.lock:
             if not any(r.kind == "install" for r in self.runner.active()):
-                self._tools().trim({t for p in self.list() for t in p.get("tools", [])})
+                self._tools().trim({t for q in self.list() for p in (q, q.get("previous") or {}) for t in p.get("tools", [])})
 
     def _tools(self, download=None) -> Toolchains:
         return Toolchains(self._host(TOOLS), self.platform.arch(), download)
@@ -222,7 +223,101 @@ class Programs:
             slug, n = f"{base}-{n}", n + 1
         return slug
 
+    def remote_head(self, program: dict, job=None) -> str:
+        remote, branch = f"{self.github}/{program['owner']}/{program['repo']}", program["branch"]
+        head = self._git("ls-remote", "--", remote, f"refs/heads/{branch}" if branch else "HEAD", job=job).split()
+        return head[0] if head else ""
+
+    def apt_update(self, job) -> None:
+        """Lädt die Paketliste. Wartet, bis keine andere Installation läuft."""
+        rootfs = self.platform.container_rootfs()
+        if rootfs:
+            # Kurzbeschreibungen auf Deutsch. „zz“, weil das Debian-Abbild Übersetzungen in einer früheren Datei abschaltet.
+            wish = rootfs / "etc/apt/apt.conf.d/zz-tabdesk"
+            if not wish.exists():
+                wish.write_text('#clear Acquire::Languages;\nAcquire::Languages { "de"; };\n', "utf-8")
+        while not self.runner.apt.acquire(timeout=0.5):
+            job.advance(0)
+        try:
+            process = subprocess.Popen(self._debian(["apt-get", "update"], "/", APT_ENV), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            deadline = time.monotonic() + 600
+            while True:
+                try:
+                    _, err = process.communicate(timeout=0.4)
+                    break
+                except subprocess.TimeoutExpired:
+                    try:
+                        job.advance(0)
+                    except BaseException:
+                        process.terminate()
+                        process.communicate()
+                        raise
+                    if time.monotonic() > deadline:
+                        process.terminate()
+        finally:
+            self.runner.apt.release()
+        # Auch ohne Internet meldet apt-get Erfolg, schreibt aber Warnungen.
+        if process.returncode or "Failed to fetch" in err:
+            log.error("apt-get update: %s", err[-1000:])
+            raise UserError("Debian konnte die Paketliste nicht laden.", "Prüfe die Internetverbindung und versuche es noch einmal.")
+
+    def inspect_debian(self, package: object, job, update: dict | None = None) -> dict:
+        """Plan für ein Programm aus der Paketsammlung von Debian. Installiert noch nichts."""
+        if not isinstance(package, str) or not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", package):
+            raise UserError("Dieses Paket gibt es nicht.")
+        pid = update["id"] if update else self._slug("debian", package)
+        if not update and (self.dir / f"{pid}.json").exists():
+            raise UserError(f"„{self.get(pid)['name']}“ ist schon installiert.", "Öffne es auf dem Schreibtisch.", 409, "installed", program=pid)
+        self._host()
+        text = self.platform.run_debian(["apt-cache", "show", "--no-all-versions", package], timeout=60, cwd="/").stdout
+        info = dict(re.findall(r"^(Version|Description)(?:-(?!md5)\w+)?: (.+)$", text, re.M))
+        if not info.get("Version"):
+            raise UserError("Dieses Programm gibt es in Debian nicht (mehr).", "Lade die Liste im Katalog neu.")
+        job.advance(0)
+        if update and self._debian_version(package) == info["Version"]:
+            return {"current": True}
+        extras = [(n, why) for n, why in catalog.EXTRA.get(package, []) if self._debian_knows(n)]
+        cost = self._debian_cost([package, *(n for n, _ in extras)])
+        name, about = catalog.KNOWN.get(package, (package, info.get("Description", "")))
+        fields = self._clean_fields(catalog.FIELDS.get(package, []))
+        plan = {
+            "kind": "apt", "debian": True, "starts": [{"label": package, "argv": ["{binary}"], "file": "", "cwd": "results", "fields": fields}],
+            "packages": [{"name": package, "spec": "", "version": info["Version"], "size": cost.get("load"), "state": "ok",
+                          "note": f"mit {cost['count'] - 1} {'weiteren Paketen' if cost['count'] > 2 else 'weiteren Paket'}, braucht {cost['room']} Platz" if cost.get("count", 0) > 1 else "fertiges Paket aus Debian"}],
+            "apt": [{"name": n, "why": why, "on": True} for n, why in extras], "notes": [], "blockers": [catalog.REFUSE[package]] if package in catalog.REFUSE else [],
+            "gui": "", "install": {"package": package, "tag": info["Version"]}, "fields": [], "tools": [], "files": 0,
+            "id": pid, "version": f"v-{secrets.token_hex(4)}", "owner": "debian", "repo": package, "branch": "", "commit": "", "name": update["name"] if update else name, "plan": secrets.token_hex(8),
+            "source": f"https://packages.debian.org/{package}", "about": about[:300], "stars": None, "archived": False, "update": bool(update), "added": update.get("added", []) if update else [],
+        }
+        with self.lock:
+            self.plans[plan["plan"]] = plan
+        self._host(pid, plan["version"], "code").mkdir(parents=True)
+        return plan
+
+    def _debian_version(self, package: str) -> str:
+        """Installierte Version oder leer."""
+        done = self.platform.run_debian(["dpkg-query", "-W", "-f", "${db:Status-Status} ${Version}", package], cwd="/")
+        state, _, version = done.stdout.partition(" ")
+        return version if state == "installed" else ""
+
+    def _debian_knows(self, package: str) -> bool:
+        return "Version:" in self.platform.run_debian(["apt-cache", "show", "--no-all-versions", package], cwd="/").stdout
+
+    def _debian_cost(self, packages: list[str]) -> dict:
+        """Fragt apt, was geladen würde. „--assume-no“ installiert nichts."""
+        try:
+            text = self.platform.run_debian(["apt-get", "install", "--assume-no", "--no-install-recommends", "-o", "Debug::NoLocking=1", *packages], timeout=90, cwd="/", env=APT_ENV).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        units = {"B": 1, "kB": 1000, "MB": 1000**2, "GB": 1000**3}
+        count, load = re.search(r"(\d+) newly installed", text) or re.search(r"Installing: (\d+)", text), re.search(r"(?:Need to get|Download size:) (?:[\d.,]+ (?:\w+ )?/ ?)?([\d.,]+) (\w+)", text)
+        room = re.search(r"([\d.,]+ \w+) (?:of additional disk space|will be used|disk space will be used)|Space needed: ([\d.,]+ \w+)", text)
+        return {"count": int(count[1]) if count else 0, "load": int(float(load[1].replace(",", "")) * units.get(load[2], 1)) if load else None,
+                "room": (room[1] or room[2]).replace(".", ",") if room else "etwas"}
+
     def inspect(self, url: object, job, update: dict | None = None) -> dict:
+        if update and update.get("debian"):
+            return self.inspect_debian(update["repo"], job, update)
         owner, name, branch = (update["owner"], update["repo"], update["branch"]) if update else parse_repo(url)
         pid = update["id"] if update else self._slug(owner, name)
         if not update and (self.dir / f"{pid}.json").exists():
@@ -230,8 +325,7 @@ class Programs:
         self.store.need_space(500 * 1024 * 1024)
         remote = f"{self.github}/{owner}/{name}"
         if update:
-            head = self._git("ls-remote", "--", remote, f"refs/heads/{branch}" if branch else "HEAD", job=job).split()
-            if head and head[0] == update["commit"] and update["kind"] not in ("binary", "apt"):
+            if self.remote_head(update, job) == update["commit"] and update["kind"] not in ("binary", "apt"):
                 return {"current": True}
         version = f"v-{secrets.token_hex(4)}"
         folder = self._host(pid, version)
@@ -315,6 +409,8 @@ class Programs:
         if kind == "apt" and how.get("package"):
             plan["apt_before"] = self._apt_installed(how["package"])
             apt.append(how["package"])
+        if plan.get("debian"):
+            plan["apt_new"] = [a for a in apt if a != how["package"]]
         if apt or kind == "apt":
             steps.append(Step("Debian-Paketliste laden", self._debian(["apt-get", "update"], "/", APT_ENV)))
         if apt:
@@ -500,19 +596,36 @@ class Programs:
         code = self._host(plan["id"], plan["version"], "code")
         shutil.rmtree(code)
         code.mkdir()
-        listing = self.platform.run_debian(["dpkg", "-L", plan["install"]["package"]], cwd="/").stdout
+        package = plan["install"]["package"]
+        listing = self.platform.run_debian(["dpkg", "-L", package], cwd="/").stdout
         found = re.findall(r"^(/(?:usr/(?:local/)?)?(?:s?bin|games)/[\w.+-]+)$", listing, re.M)
         # Menüeinträge nennen das Programm auch dann, wenn es unter /opt liegt.
         entries = re.findall(r"^/usr/share/applications/[\w.+-]+\.desktop$", listing, re.M)
-        windows = _menu_programs(self.platform.run_debian(["cat", "--", *entries[:20]], cwd="/").stdout) if entries else []
+        if not found and not entries:
+            # Sammelpakete enthalten selbst nichts. Das Programm steckt dann in einem Paket mit ähnlichem Namen.
+            needs = self.platform.run_debian(["dpkg-query", "-W", "-f", "${Depends}", package], cwd="/").stdout
+            parts = [n for n in re.findall(r"(?:^|, )([a-z0-9][a-z0-9+.-]+)", needs) if n.split("-")[0] == package.split("-")[0]]
+            listing = self.platform.run_debian(["dpkg", "-L", *parts[:20]], cwd="/").stdout if parts else ""
+            found = re.findall(r"^(/(?:usr/(?:local/)?)?(?:s?bin|games)/[\w.+-]+)$", listing, re.M)
+            entries = re.findall(r"^/usr/share/applications/[\w.+-]+\.desktop$", listing, re.M)
+        menu = self.platform.run_debian(["cat", "--", *entries[:20]], cwd="/").stdout if entries else ""
+        windows = _menu_programs(menu)
         found += [w for w in windows if w not in found and w in listing.splitlines()]
         if not found:
             raise UserError("In dem Debian-Paket ist kein Programm zum Starten.", "Vielleicht ist es nur eine Bibliothek.")
         repo = plan["repo"].lower()
-        plan["binary"] = min(found, key=lambda p: (Path(p).name.lower() != repo, repo not in p.lower(), len(p)))
-        if not plan["gui"] and Path(plan["binary"]).name in {Path(w).name for w in windows}:
+        known = catalog.COMMAND.get(package) if plan.get("debian") else None
+        shown = {Path(w).name for w in windows}
+        plan["binary"] = known if known and (known in found or self._debian_file(known)) else min(found, key=lambda p: (Path(p).name.lower() != repo, Path(p).name not in shown, repo not in p.lower(), len(p)))
+        if not plan["gui"] and Path(plan["binary"]).name in shown:
             plan["gui"] = "Linux"
+        start = plan["starts"][plan["start"]]
+        if not start["fields"]:
+            start["fields"] = self._clean_fields(_menu_fields(menu, Path(plan["binary"]).name))
         self.runner.write(run, f"Programm gefunden: {plan['binary']}\r\n".encode())
+
+    def _debian_file(self, path: str) -> bool:
+        return self.platform.run_debian(["test", "-x", path], cwd="/").returncode == 0
 
     def _load_binary(self, plan: dict, run: Run) -> None:
         how, arch = plan["install"], self.platform.arch()
@@ -615,18 +728,28 @@ class Programs:
                     "starts": plan["starts"], "argv": chosen["argv"], "cwd": chosen["cwd"], "fields": chosen["fields"], "custom": False, "values": {}, "extra": "",
                     "tools": plan.get("tools_used", []), "path": plan.get("path", ""), "added": plan.get("added", []),
                     "apt_package": plan["install"].get("package", "") if plan["kind"] == "apt" and not plan.get("apt_before") else "",
+                    "debian": bool(plan.get("debian")), "apt_extra": plan.get("apt_new", []),
                 }
                 if old:
                     program["apt_package"] = old.get("apt_package", "") or program["apt_package"] if old["kind"] != "apt" else old.get("apt_package", "")
                     program.update(values=old["values"], extra=old["extra"], installed=old["installed"], updated=time.time())
                     if old["custom"] or old["argv"] == chosen["argv"] and not chosen["fields"]:
                         program.update(argv=old["argv"], cwd=old["cwd"], fields=old["fields"], custom=old["custom"], gui=old["gui"])
+                    program["apt_extra"] = sorted({*old.get("apt_extra", []), *program["apt_extra"]})
+                    if old["kind"] != "apt" and self._host(old["id"], old["version"], "code").is_dir():
+                        program["previous"] = {k: v for k, v in old.items() if k != "previous"}
                     if old.get("gui_set"):
                         program.update(gui=old["gui"], gui_set=True)
                     self._carry_over(old, plan)
                 self._save(program)
                 run.extra["installed"] = plan["id"]
-        self._remove_dir(plan["id"], old["version"] if ok and old else plan["version"]) if (old or not ok) else None
+        if not ok:
+            self._remove_dir(plan["id"], plan["version"])
+        elif old:
+            # Die vorige Version bleibt für „Zurück zur vorigen Version“, die davor geht.
+            for left in (old.get("previous"), None if program.get("previous") else old):
+                if left:
+                    self._remove_dir(plan["id"], left["version"])
         if not ok:
             try:
                 self._host(plan["id"]).rmdir()
@@ -652,7 +775,29 @@ class Programs:
             if new.exists() or target.resolve() not in new.parent.resolve(strict=False).parents and new.parent != target:
                 continue
             new.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(file, new)
+            shutil.copy2(file, new)  # kopieren, damit die alte Version vollständig bleibt
+
+    def go_back(self, pid: object) -> dict:
+        """Wechselt zur vorigen Version. Die jetzige bleibt liegen, ein zweiter Wechsel führt wieder zu ihr."""
+        with self.lock:
+            now = self.get(pid)
+            old = now.get("previous")
+            if self.runner.active(now["id"]):
+                raise UserError(f"„{now['name']}“ läuft gerade.", "Stoppe das Programm zuerst.", 409, "running")
+            if not old or not self._host(now["id"], old["version"], "code").is_dir():
+                raise UserError("Es gibt keine vorige Version mehr.", "Sie wurde schon gelöscht.", 409, "no_previous")
+            self._carry_over(now, old)  # nur Dateien, die es dort noch nicht gibt
+            return self._save({**old, "name": now["name"], "values": now["values"], "extra": now["extra"], "previous": {k: v for k, v in now.items() if k != "previous"}})
+
+    def drop_previous(self, pid: object) -> None:
+        with self.lock:
+            program = self.get(pid)
+            old = program.pop("previous", None)
+            if not old:
+                return
+            self._save(program)
+        self._remove_dir(program["id"], old["version"])
+        self._trim_tools()
 
     def save_files(self, program: dict, files: list[Path]) -> tuple[str, int]:
         """Kopiert Dateien aus dem Programmordner nach „Ergebnisse“."""
@@ -977,11 +1122,17 @@ class Programs:
             (self.dir / f"{program['id']}.json").unlink(missing_ok=True)
         self._remove_dir(program["id"])
         package = program.get("apt_package")
-        if package and package not in {p.get("apt_package") for p in self.list()}:
-            try:
-                self.platform.run_debian(["apt-get", "remove", "-y", package], timeout=600, cwd="/", env=APT_ENV)
-            except (OSError, subprocess.TimeoutExpired):
-                log.error("Debian-Paket %s ließ sich nicht entfernen", package)
+        needed = {n for p in self.list() for n in (p.get("apt_package"), p["repo"] if p.get("debian") else None, *p.get("apt_extra", []), *(a["name"] for a in p.get("added", []) if a["kind"] == "apt"))}
+        packages = [n for n in (package, *program.get("apt_extra", [])) if n and n not in needed]
+        if packages:
+            # Mit den Paketen geht auch, was nur für sie mitinstalliert wurde.
+            with self.runner.apt:
+                try:
+                    done = self.platform.run_debian(["apt-get", "remove", "-y", *(["--autoremove"] if program.get("debian") else []), *packages], timeout=600, cwd="/", env=APT_ENV)
+                    if done.returncode:
+                        log.error("apt-get remove: %s", done.stderr[-1000:])
+                except (OSError, subprocess.TimeoutExpired):
+                    log.error("Debian-Pakete %s ließen sich nicht entfernen", packages)
         self._trim_tools()
         return {"saved": saved}
 
@@ -1009,6 +1160,19 @@ def _menu_programs(entries: str) -> list[str]:
             except ValueError:
                 continue
     return found
+
+
+def _menu_fields(entries: str, program: str) -> list[dict]:
+    """Ein Feld „Datei öffnen“, wenn der Menüeintrag des Programms Dateien annimmt."""
+    for entry in re.split(r"(?m)^\[Desktop Entry\]\s*$", entries)[1:]:
+        entry = re.split(r"(?m)^\[", entry)[0]
+        command = re.search(r"^Exec=\"?(\S+?)\"?(?:\s.*)?\s(%[fFuU])\s*$", entry, re.M)
+        if command and Path(command[1]).name == program:
+            mimes = re.search(r"^MimeType=(.+)$", entry, re.M)
+            accept = {e.lstrip(".") for m in (mimes[1].split(";") if mimes else []) if "/" in m for e in mimetypes.guess_all_extensions(m.strip())}
+            many = command[2] in ("%F", "%U")
+            return [{"label": "Dateien öffnen" if many else "Datei öffnen", "type": "files" if many else "file", "accept": sorted(accept), "help": "Freiwillig. Du kannst auch im Programm eine Datei öffnen."}]
+    return []
 
 
 def _is_env(field: dict) -> bool:

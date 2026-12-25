@@ -241,14 +241,16 @@ class Runner:
                 if process.poll() is not None:
                     break
         finally:
-            with run.io:
-                run.master = None
-                os.close(master)
-            # Hintergrundprozesse eines beendeten Programms nicht weiterlaufen lassen.
+            # Erst das Ende abwarten: Manche Programme (rm zum Beispiel) schließen ihre Ausgabe kurz vorher.
+            # Wäre das Terminal dann schon weg, würde Linux sie mit SIGHUP abbrechen, und der Schritt gälte als gescheitert.
             try:
                 process.wait(1)
             except subprocess.TimeoutExpired:
                 pass
+            with run.io:
+                run.master = None
+                os.close(master)
+            # Hintergrundprozesse eines beendeten Programms nicht weiterlaufen lassen.
             procs.stop(run.id)
         return process.wait()
 

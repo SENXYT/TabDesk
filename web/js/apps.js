@@ -2,7 +2,7 @@
 import * as api from './api.js';
 import * as fmt from './format.js';
 import { appIcon, fileIcon, icon, programIcon } from './icons.js';
-import { chooseBox, dialog, guard, h, notify } from './ui.js';
+import { askText, chooseBox, dialog, guard, h, notify } from './ui.js';
 import { Win, windows } from './wm.js';
 import { FileManager, connect, trashView } from './files.js';
 import { pickFiles } from './picker.js';
@@ -11,6 +11,8 @@ import { live, mayQuit, openRuns, openTerminal } from './runs.js';
 import { openProgram, openStore, programs, suitable } from './programs.js';
 import { connectDownloads, openDownloads } from './downloads.js';
 import { connectDesktop, openDesktop } from './desktop.js';
+import { canEdit, newText, openEditor } from './editor.js';
+import { connectCare, openStorage, openUpdates } from './care.js';
 
 const state = { info: null, settings: null, install: null };
 export const info = () => state.info;
@@ -45,7 +47,7 @@ const externalButton = (entry) => (state.info.can_open_external ? h('button', { 
 function openViewer(entry, siblings) {
   let win;
   let title = entry.name;
-  const viewer = view(entry, siblings, { onTitle: (t) => { title = t; win?.setTitle(t); }, fallback: externalButton });
+  const viewer = view(entry, siblings, { onTitle: (t) => { title = t; win?.setTitle(t); }, fallback: externalButton, edit: (e) => { win.close(); openEditor(e.path); } });
   win = new Win({ app: 'viewer', title, appIcon: () => fileIcon(entry.kind), width: 58, height: 40, content: viewer.el, onClose: viewer.destroy });
   viewer.el.focus({ preventScroll: true });
 }
@@ -66,6 +68,7 @@ function openFile(entry, siblings, inDialog = false) {
 async function openWith(entry, siblings) {
   const options = [];
   if (canView(entry)) options.push({ value: 'view', label: 'TabDesk-Vorschau', text: 'Öffnet die Datei in einem Fenster.' });
+  if (canEdit(entry)) options.push({ value: 'edit', label: 'TabDesk-Texteditor', text: 'Text ändern und speichern.' });
   if (state.info.can_open_external) options.push({ value: 'android', label: 'Android-App', text: 'Android zeigt alle passenden Apps.' });
   try { options.push(...await suitable(entry)); } catch (error) { if (error.code === 'offline') return; }
   const choice = await chooseBox({
@@ -74,6 +77,7 @@ async function openWith(entry, siblings) {
     options,
   });
   if (choice === 'view') openViewer(entry, siblings);
+  if (choice === 'edit') openEditor(entry.path);
   if (choice === 'android') external(entry);
   if (choice?.id) openProgram(choice.id, { field: choice.field, command: choice.command, paths: [entry.path] });
 }
@@ -151,21 +155,32 @@ function openHelp() {
     content: h('div', { class: 'page help' },
       topic('Mit Finger oder S Pen', 'Antippen öffnet. Lange tippen zeigt das Menü. Lange tippen und dann ziehen verschiebt eine Datei.', 'Mehrere Dateien: Tippe oben auf das Häkchen-Symbol und dann alle Dateien an.'),
       topic('Mit Maus und Tastatur', 'Doppelklick öffnet, Rechtsklick zeigt das Menü. Strg+C, Strg+X und Strg+V funktionieren wie gewohnt, Entf löscht, F2 benennt um.'),
-      topic('Programme installieren', 'Kopiere im Browser den Link eines GitHub-Projekts und füge ihn unter „Programme“ ein. TabDesk zeigt dir vorher, was installiert wird und ob es auf deinem Tablet läuft.', 'Braucht ein Programm eine Datei, tippst du sie einfach an. Passt das Formular nicht, änderst du es unter „Anpassen“.'),
+      topic('Programme installieren', 'Suche unter „Programme“ im Katalog von Debian und tippe ein Programm an. Hast du ein Projekt auf GitHub gefunden, kopiere im Browser den Link und füge ihn in dasselbe Feld ein. TabDesk zeigt dir vorher, was installiert wird und ob es auf deinem Tablet läuft.', 'Braucht ein Programm eine Datei, tippst du sie einfach an. Passt das Formular nicht, änderst du es unter „Anpassen“.'),
       topic('Programm fragt im Terminal nach einer Datei?', 'Tippe unter dem Terminal auf „Datei einfügen“, wähle die Datei und tippe auf „Senden“.'),
       topic('Programme mit eigenem Fenster', 'Sie öffnen sich im Linux-Desktop in der App Termux:X11. TabDesk wechselt beim Starten von selbst dorthin. Schließt du das Programm, bist du wieder hier.', 'Unten links steht dort „Zurück zu TabDesk“. Die Zurück-Geste zeigt die Tastatur, Tippen mit zwei Fingern ist ein Rechtsklick.'),
+      topic('Linux-Desktop bleibt schwarz?', 'Öffne in TabDesk das Fenster „Linux-Desktop“ und tippe auf „Ich sehe nur Schwarz“. TabDesk prüft dann, woran es liegt.'),
+      topic('Update hat etwas kaputt gemacht?', 'Unter „Updates“ und beim Programm selbst bringt „Vorige Version“ den alten Stand zurück. Das geht für Programme von GitHub.'),
       topic('Fenster', 'Ziehe ein Fenster an den linken oder rechten Rand für eine Bildschirmhälfte, nach oben für die volle Größe.'),
       topic('Wo liegen meine Dateien?', 'Im Ordner „TabDesk“ auf dem Tablet. Du findest ihn auch in der Samsung-App „Eigene Dateien“ unter „Interner Speicher“.'),
       topic('Gut zu wissen: Programme sind nicht eingesperrt', 'Programme laufen in Debian über proot. Das ist keine Sandbox: Ein bösartiges Programm könnte auf alles zugreifen, was Termux darf, auch auf deine Fotos und Dateien. Installiere nur Programme, denen du vertraust.')),
   }));
 }
 
+async function startEditor() {
+  const choice = await chooseBox({ title: 'Texteditor', options: [{ value: 'new', label: 'Neue Textdatei', text: 'Wird im Ordner „Dokumente“ angelegt.' }, { value: 'open', label: 'Datei öffnen', text: 'Notizen, Skripte, Einstellungen und andere Textdateien.' }] });
+  if (choice === 'new') await newText('/Dokumente', askText);
+  if (choice === 'open') { const got = await pickFiles({ title: 'Welche Textdatei?', start: '/Dokumente' }); if (got) openEditor(got[0]); }
+}
+
 const BUILT_IN = [
   { id: 'files', name: 'Dateien', words: 'ordner dateimanager explorer', pinned: true, open: () => openFiles('/') },
-  { id: 'store', name: 'Programme', words: 'installieren github store laden app', pinned: true, open: () => openStore() },
+  { id: 'store', name: 'Programme', words: 'installieren github store laden app katalog debian', pinned: true, open: () => openStore() },
   { id: 'terminal', name: 'Terminal', words: 'konsole befehl bash debian linux', pinned: true, open: openTerminal },
   { id: 'runs', name: 'Laufende Programme', words: 'taskmanager prozesse cpu ram stoppen', pinned: true, open: openRuns },
-  { id: 'desktop', name: 'Linux-Desktop', words: 'xfce termux x11 fenster', open: () => openDesktop() },
+  { id: 'desktop', name: 'Linux-Desktop', words: 'xfce termux x11 fenster ton schwarz', open: () => openDesktop() },
+  { id: 'editor', name: 'Texteditor', words: 'text notiz schreiben bearbeiten editor', open: startEditor },
+  { id: 'updates', name: 'Updates', words: 'aktualisieren neue version vorige zurück', open: openUpdates },
+  { id: 'storage', name: 'Speicher', words: 'platz speicherplatz aufräumen voll', open: openStorage },
   { id: 'downloads', name: 'Downloads', words: 'laden link herunterladen', open: openDownloads },
   { id: 'trash', name: 'Papierkorb', words: 'gelöscht wiederherstellen müll', open: openTrash },
   { id: 'settings', name: 'Einstellungen', words: 'dunkel hell systemcheck größe theme hintergrund', open: openSettings },
@@ -183,4 +198,5 @@ export const openEntry = (entry) => (entry.dir ? openFiles(entry.path) : openVie
 live.addEventListener('show-files', (e) => openFiles(e.detail));
 connectDesktop({ saveSettings });
 connectDownloads({ openEntry, openStore });
-connect({ openFile, openWith, openTrash, pickFiles, info, settings, saveSettings });
+connectCare({ openTrash, openFiles });
+connect({ canEdit, openEditor, newText, openFile, openWith, openTrash, pickFiles, info, settings, saveSettings });

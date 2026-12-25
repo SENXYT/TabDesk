@@ -363,3 +363,24 @@ label.switch input:focus-visible + span { outline: 2px solid var(--accent); outl
 .linux { gap: 1rem; }
 .linux ul { margin: 0; padding-left: 20px; }
 .linux li { margin: 6px 0; }
+
+/* Texteditor */
+.editor { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+.edit-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; padding: .45rem .7rem; border-bottom: 1px solid var(--line); } .edit-tools input { width: 13rem; flex: 0 1 13rem; }
+.edit-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.edit-area { width: 100%; height: 100%; margin: 0; padding: 1rem 1.2rem; border: 0; border-radius: 0; outline: none; resize: none; background: transparent; color: inherit; font: 1rem/1.55 ui-monospace, "Roboto Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: scroll; box-shadow: none; }
+.edit-mirror { position: absolute; top: 0; left: 0; height: auto; overflow: hidden; visibility: hidden; pointer-events: none; }
+.edit-hit { position: absolute; pointer-events: none; border-radius: .3rem; background: color-mix(in srgb, var(--warn) 45%, transparent); box-shadow: 0 0 0 2px var(--warn); }
+
+/* Updates und Speicher */
+.care-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; } .care-head > div { display: grid; }
+.care-row { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; padding: .7rem 1rem; border-radius: 1.2rem; background: var(--bg2); } .care-row > .grow { flex: 1 1 12rem; min-width: 0; display: grid; overflow-wrap: anywhere; } .care-row .app-icon { width: 2.8rem; height: 2.8rem; flex: none; }
+.use-row { display: flex; align-items: center; gap: .9rem; width: 100%; padding: .35rem .6rem; border-radius: 1rem; text-align: left; } .use-row .app-icon, .use-row .file-icon { width: 2.4rem; height: 2.4rem; flex: none; } button.use-row:hover { background: var(--bg2); }
+.use-text { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr auto; gap: .2rem .8rem; } .use-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .use-size { font-variant-numeric: tabular-nums; } .use-note, .use-text .meter { grid-column: 1 / 3; } .use-note { font-size: .88rem; }
+.meter { height: .45rem; border-radius: .225rem; background: var(--bg3); overflow: hidden; } .meter span { display: block; height: 100%; border-radius: 0 .225rem .225rem 0; background: var(--accent); } .total .meter { height: .9rem; border-radius: .45rem; }
+
+/* Katalog */
+.fm-status:has(.grow) { display: flex; gap: 1rem; } .fm-status .grow { flex: 1; } .edit-tools .grow { flex: 1; } .edit-tools > .quiet { margin-right: .4rem; }
+.store-results .choice.program > span:last-child { display: block; } .store-results .choice.program { align-items: start; grid-template-rows: auto 1fr; } .store-results .choice.program strong { align-self: start; }
+.store-results { display: grid; gap: 1.6rem; } .store-results > section { display: grid; gap: .7rem; } .choice.program small { display: block; font-size: .82rem; margin-top: .1rem; } .store-age { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; }
+.report { max-height: 40vh; overflow: auto; margin: .6rem 0 0; padding: .8rem 1rem; border-radius: 1rem; background: var(--bg2); font: .82rem/1.45 ui-monospace, "Roboto Mono", monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }

@@ -16,12 +16,32 @@ os.environ.update(TABDESK_FILES=str(base / "TabDesk"), TABDESK_STATE=str(base / 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import functools  # noqa: E402
+import shutil  # noqa: E402
 import subprocess  # noqa: E402
 
 from direct import DirectPlatform  # noqa: E402
+from tabdesk import catalog  # noqa: E402
 from tabdesk import api, cli, config  # noqa: E402
 from tabdesk.security import Auth  # noqa: E402
 
+# Die Paketliste nicht wirklich aus dem Netz laden.
+tools = base / "bin"
+tools.mkdir()
+real = shutil.which("apt-get")
+(tools / "apt-get").write_text(f'#!/bin/sh\ncase "$*" in update*|*" update") exit 0;; *upgrade*) exit 0;; esac\nexec {real or "false"} "$@"\n')
+(tools / "apt-get").chmod(0o755)
+os.environ["PATH"] = f"{tools}:{os.environ['PATH']}"
+
+
+def lines(self, argv, env, job):
+    if "search" in argv:
+        yield from (f"{p} - {text}\n" for p, (_, text) in catalog.KNOWN.items())
+    else:
+        for p in catalog.KNOWN:
+            yield from (f"Package: {p}\n", "Version: 1\n", f"Size: {len(p) * 900000}\n", "Installed-Size: 9000\n", "Section: misc\n", f"Depends: {'libc6' if p in ('mc', 'ncdu', 'ffmpeg', 'yt-dlp') else 'libgtk-3-0'}\n", "\n")
+
+
+catalog.Catalog._lines = lines
 platform = DirectPlatform(base)
 root, state = config.prepare(platform)
 for i, color in enumerate(["#c2553d", "#3d7ec2", "#4a9a5f"], 1):

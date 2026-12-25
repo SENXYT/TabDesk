@@ -27,6 +27,10 @@ live.addEventListener('ended', async ({ detail: run }) => {
     if (run.state !== 'stopped') notify({ title: run.state === 'done' ? 'Der Linux-Desktop ist bereit' : 'Der Linux-Desktop ließ sich nicht einrichten', type: run.state === 'done' ? 'ok' : 'error', action: { label: 'Zeigen', run: () => (run.state === 'done' ? openDesktop() : openRun(run)) } });
     return;
   }
+  if (run.program === 'linux.updates') {
+    if (run.state !== 'stopped') notify({ title: run.state === 'done' ? 'Debian ist aktuell' : 'Debian ließ sich nicht ganz aktualisieren', text: run.state === 'done' ? '' : 'Versuche es noch einmal. TabDesk setzt dann dort fort.', type: run.state === 'done' ? 'ok' : 'error', action: run.state === 'done' ? null : { label: 'Zeigen', run: () => openRun(run) } });
+    return;
+  }
   const shown = windows.some((w) => w.runId === run.id && !w.minimized);
   if (run.kind === 'install') {
     await loadPrograms().catch(() => {});
@@ -46,6 +50,8 @@ live.addEventListener('ended', async ({ detail: run }) => {
 
 // --- Laden: Link einfügen, prüfen, bestätigen --------------------------------------------------------
 
+const LINK = /github\.com[/:][^/\s]+\/[^/\s]+/i;
+
 export function openStore(url = '') {
   const open = windows.find((w) => w.app === 'store');
   if (open) { open.z = 0; open.focus(); if (url) open.check(url); return; }
@@ -56,7 +62,7 @@ export function openStore(url = '') {
 
   async function check(body_) {
     const cancel = act('Abbrechen', () => api.post(`jobs/${job.id}/cancel`));
-    body.replaceChildren(h('div', { class: 'wait' }, h('div', { class: 'spinner' }), h('p', {}, 'TabDesk sieht nach, ob das Projekt auf deinem Tablet läuft und was es braucht. Dafür lädt es nur ein paar kleine Dateien. Installiert oder gestartet wird noch nichts.'), cancel));
+    body.replaceChildren(h('div', { class: 'wait' }, h('div', { class: 'spinner' }), h('p', {}, 'TabDesk sieht nach, ob das Programm auf deinem Tablet läuft und was es braucht. Installiert oder gestartet wird noch nichts.'), cancel));
     try {
       job = await api.post('programs/inspect', body_);
       plan = await api.waitForJob(job);
@@ -70,22 +76,50 @@ export function openStore(url = '') {
     showPlan();
   }
 
+  let search = '';
+  let round = 0;
+
   function home() {
+    const results = h('div', { class: 'store-results' });
     const { form, input } = linkForm({
-      label: 'Link zum GitHub-Projekt', placeholder: 'https://github.com/name/projekt', ok: 'Prüfen',
+      label: 'Programm suchen oder GitHub-Link einfügen', placeholder: 'Suchen oder https://github.com/…', ok: 'Weiter',
       submit: async (text) => {
-        if (!/github\.com[/:][^/\s]+\/[^/\s]+/i.test(text)) throw Object.assign(new Error('Das ist kein Link zu einem GitHub-Projekt.'), { hint: 'Er sieht so aus: https://github.com/name/projekt' });
-        check({ url: text });
+        if (LINK.test(text)) { search = ''; check({ url: text }); return false; }
+        if (/^https?:|github\.com/i.test(text.trim())) throw Object.assign(new Error('Das ist kein Link zu einem GitHub-Projekt.'), { hint: 'Er sieht so aus: https://github.com/name/projekt' });
+        await paint();
         return false;
       },
     });
-    const list = h('div', { class: 'program-list' });
-    const paint = () => list.replaceChildren(...(installed.length ? installed.map((p) => h('button', { type: 'button', class: 'choice program', onclick: () => openProgram(p.id) }, programIcon(p.name), h('strong', {}, p.name), h('span', {}, p.about || KIND[p.kind])))
-      : [h('p', { class: 'quiet' }, 'Noch kein Programm installiert.')]));
-    paint();
-    repaint = paint;
-    body.replaceChildren(h('section', {}, h('h2', {}, 'Neues Programm von GitHub'), h('p', { class: 'quiet' }, 'Öffne das Projekt im Browser, kopiere den Link aus der Adresszeile und füge ihn hier ein.'), form),
-      h('section', {}, h('h2', {}, 'Installiert'), list));
+    input.value = search;
+    input.inputMode = 'search';
+    let timer;
+    input.addEventListener('input', () => { clearTimeout(timer); search = input.value; timer = setTimeout(() => guard(paint), 250); });
+
+    const offer = (p) => h('button', { type: 'button', class: 'choice program', onclick: () => (p.installed ? openProgram(p.installed) : check({ debian: p.package })) }, programIcon(p.name), h('strong', {}, p.name),
+      h('span', {}, p.text, h('small', {}, p.installed ? 'Installiert' : p.window ? 'Eigenes Fenster' : 'Terminal')));
+    const mine = (list) => h('div', { class: 'program-list' }, list.map((p) => h('button', { type: 'button', class: 'choice program', onclick: () => openProgram(p.id) }, programIcon(p.name), h('strong', {}, p.name), h('span', {}, p.about || KIND[p.kind]))));
+    const refresh = async () => {
+      results.replaceChildren(h('div', { class: 'wait' }, h('div', { class: 'spinner' }), h('p', {}, 'Die Programmliste von Debian wird geladen. Das kann eine Minute dauern.')));
+      try { await api.waitForJob(await api.post('catalog/refresh')); } finally { if (results.isConnected) await paint(); }
+    };
+    async function paint() {
+      const mark = ++round;
+      const text = LINK.test(search) ? '' : search.trim();
+      const { age, results: found, groups } = await api.get('catalog', { q: text });
+      if (mark !== round || !results.isConnected) return;
+      const own = installed.filter((p) => !text || `${p.name} ${p.repo}`.toLowerCase().includes(text.toLowerCase()));
+      const old = age === null ? null : Math.floor(age / 86400);
+      results.replaceChildren(...[
+        own.length ? h('section', {}, h('h2', {}, 'Installiert'), mine(own)) : null,
+        age === null ? h('section', {}, h('h2', {}, 'Programmkatalog'), h('p', { class: 'quiet' }, 'Debian bietet Tausende geprüfte Programme, die auf deinem Tablet laufen können. TabDesk lädt dafür einmal die Liste, etwa 20 MB.'), h('div', {}, act('Katalog laden', refresh, { name: 'Downloads', type: 'primary' }))) : null,
+        text && age !== null ? h('section', {}, h('h2', {}, 'Im Katalog'), found.length ? h('div', { class: 'program-list' }, found.map(offer)) : h('p', { class: 'quiet' }, 'Nichts gefunden. Versuche ein anderes oder englisches Wort. Auf GitHub gibt es noch mehr, füge dafür den Link hier oben ein.')) : null,
+        ...groups.map((g) => h('section', {}, h('h2', {}, g.title), h('div', { class: 'program-list' }, g.programs.map(offer)))),
+        age === null ? null : h('p', { class: 'quiet store-age' }, `Liste von Debian, ${old ? `${fmt.count(old, 'Tag', 'Tage')} alt` : 'von heute'}. `, h('button', { type: 'button', class: 'button small', onclick: () => guard(refresh) }, icon('refresh'), 'Neu laden')),
+      ].filter(Boolean));
+    }
+    repaint = () => { if (results.isConnected) guard(paint); };
+    body.replaceChildren(h('section', {}, h('h2', {}, 'Programm finden'), form), results);
+    guard(paint);
     if (matchMedia('(pointer: fine)').matches) input.focus();
   }
   let repaint = () => {};
@@ -122,8 +156,8 @@ export function openStore(url = '') {
       plan.notes.length ? h('div', { class: 'callout' }, icon('info'), h('div', {}, plan.notes.map((n) => h('p', {}, n)))) : null,
       plan.update ? null : h('label', { class: 'form-row' }, h('strong', {}, 'Name'), name),
       h('div', { class: 'form-row' }, h('strong', {}, 'Startbefehl'), plan.starts.length > 1 ? h('span', { class: 'quiet' }, 'TabDesk schlägt den ersten vor. Du kannst das später ändern.') : null, starts, more),
-      h('div', { class: 'form-row' }, h('strong', {}, 'Das wird installiert'), h('span', { class: 'quiet' }, `${KIND[plan.kind]}${ready ? '' : `, ${fmt.count(plan.files, 'Datei', 'Dateien')} von GitHub, Stand ${plan.commit.slice(0, 7)}`}.`), plan.tools.map((t) => h('p', { class: 'quiet' }, `Dazu: ${t}`)), list, aptList),
-      h('div', { class: 'callout warn' }, icon('warn'), h('div', {}, h('strong', {}, 'Vertraust du diesem Programm?'), h('p', {}, 'proot ist keine Sandbox. Ein bösartiges Programm könnte auf alles zugreifen, was Termux darf, auch auf deine Fotos und Dateien. Das gilt schon beim Installieren.'))),
+      h('div', { class: 'form-row' }, h('strong', {}, 'Das wird installiert'), h('span', { class: 'quiet' }, `${plan.debian ? 'Aus der Paketsammlung von Debian' : KIND[plan.kind]}${ready ? '' : `, ${fmt.count(plan.files, 'Datei', 'Dateien')} von GitHub, Stand ${plan.commit.slice(0, 7)}`}.`), plan.tools.map((t) => h('p', { class: 'quiet' }, `Dazu: ${t}`)), list, aptList),
+      h('div', { class: 'callout warn' }, icon('warn'), h('div', {}, h('strong', {}, 'Vertraust du diesem Programm?'), h('p', {}, plan.debian ? 'Debian prüft und unterschreibt seine Pakete. Trotzdem gilt: ' : '', 'proot ist keine Sandbox. Ein bösartiges Programm könnte auf alles zugreifen, was Termux darf, auch auf deine Fotos und Dateien. Das gilt schon beim Installieren.'))),
       h('div', { class: 'plan-foot' }, back, install)].filter(Boolean));
     body.scrollTop = 0;
   }
@@ -220,7 +254,7 @@ export async function openProgram(id, prefill = null) {
       commands.length ? h('label', { class: 'field' }, h('strong', {}, 'Was soll das Programm tun?'), h('select', { onchange: (e) => { values[':command'] = e.target.value; paintFields(); } }, commands.map((c) => h('option', { value: c, selected: c === values[':command'] }, c)))) : null,
       program.fields.length ? form : h('p', { class: 'quiet' }, 'Dieses Programm braucht keine Angaben. Fehlt etwas? Unter „Anpassen“ kannst du Felder anlegen.'),
       extraRow, h('div', { class: 'go-row' }, go, running),
-      h('div', { class: 'program-tools' }, act('Anpassen', edit, { name: 'settings' }), act('Aktualisieren', () => { openStore(); windows.find((w) => w.app === 'store').update(id); }, { name: 'refresh' }),
+      h('div', { class: 'program-tools' }, act('Anpassen', edit, { name: 'settings' }), act('Aktualisieren', () => startUpdate(id), { name: 'refresh' }), program.previous ? act('Vorige Version', () => goBack(program), { name: 'restoreItem' }) : null,
         act('Protokolle', () => openLogs(id, program.name), { name: 'log' }), act('Deinstallieren', () => uninstall(program), { name: 'trash' })),
     ].filter(Boolean));
   }
@@ -284,6 +318,19 @@ export async function openProgram(id, prefill = null) {
   changed.addEventListener('change', onChange);
   live.addEventListener('change', onLive);
   main();
+}
+
+export function startUpdate(id) {
+  openStore();
+  windows.find((w) => w.app === 'store').update(id);
+}
+
+/** Wechselt zwischen der jetzigen und der vorigen Version hin und her. */
+export async function goBack(program) {
+  if (!await confirmBox({ title: `„${program.name}“ zurückstellen?`, text: 'Danach startet wieder die vorige Version. Die jetzige bleibt liegen, du kannst genauso zurückwechseln. Hat das Programm eigene Dateien seitdem geändert, gelten wieder die alten.', ok: 'Vorige Version nehmen' })) return;
+  await api.post(`programs/${program.id}/back`);
+  await loadPrograms();
+  notify({ title: `„${program.name}“ nutzt jetzt die andere Version`, type: 'ok', keep: false });
 }
 
 export async function uninstall(program) {

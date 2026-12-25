@@ -2,7 +2,7 @@
 import * as api from './api.js';
 import * as fmt from './format.js';
 import { button, guard, h } from './ui.js';
-import { fileIcon } from './icons.js';
+import { fileIcon, icon } from './icons.js';
 
 const TEXT_KINDS = ['text', 'code'];
 export const canView = (e) => ['image', 'video', 'audio', 'pdf', ...TEXT_KINDS].includes(e.kind);
@@ -10,7 +10,7 @@ export const canView = (e) => ['image', 'video', 'audio', 'pdf', ...TEXT_KINDS].
 const message = (entry, text, actions) => h('div', { class: 'view-message' }, fileIcon(entry.kind), h('strong', {}, entry.name), h('p', {}, text), actions);
 
 /** Liefert {el, destroy}. `fallback` ist der Knopf „Mit Android-App öffnen“. */
-export function view(entry, siblings, { onTitle, fallback }) {
+export function view(entry, siblings, { onTitle, fallback, edit = null }) {
   const box = h('div', { class: 'viewer', tabIndex: 0 });
   let clean = () => {};
   const problem = (e, text) => { clean(); clean = () => {}; box.replaceChildren(message(e, text, fallback(e))); };
@@ -82,7 +82,8 @@ export function view(entry, siblings, { onTitle, fallback }) {
     guard(async () => {
       try {
         const data = await api.get('text', { path: e.path });
-        box.replaceChildren(data.truncated ? h('p', { class: 'view-note' }, 'Die Datei ist lang. Hier siehst du den Anfang (1 MB).') : '', h('pre', {}, data.text || '(leer)'));
+        box.replaceChildren(data.truncated ? h('p', { class: 'view-note' }, 'Die Datei ist lang. Hier siehst du den Anfang (1 MB).') : '', h('pre', {}, data.text || '(leer)'),
+          edit && !data.truncated ? h('div', { class: 'view-tools' }, h('button', { type: 'button', class: 'button', onclick: () => edit(e) }, icon('rename'), 'Bearbeiten')) : '');
       } catch (error) {
         if (error.code !== 'binary') throw error;
         problem(e, error.message);

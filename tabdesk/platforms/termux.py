@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .base import Platform, check
+from .base import GUEST_SOUND, Platform, check
 
 DEFAULT_PREFIX = "/data/data/com.termux/files/usr"
 DEFAULT_HOME = "/data/data/com.termux/files/home"
@@ -55,6 +55,10 @@ class TermuxPlatform(Platform):
         if result is None or result.returncode:
             raise OSError("termux-open fehlgeschlagen")
 
+    def install_seven_zip(self) -> bool:
+        result = self._run(str(self.prefix / "bin/pkg"), "install", "-y", "-o", "Dpkg::Options::=--force-confold", "7zip", timeout=300)
+        return result is not None and result.returncode == 0
+
     def keep_awake(self, on: bool) -> None:
         # Der Wake-Lock hält auch den Termux-Dienst am Leben, wenn kein Terminal offen ist.
         self._run(str(self.prefix / "bin" / ("termux-wake-lock" if on else "termux-wake-unlock")))
@@ -83,14 +87,48 @@ class TermuxPlatform(Platform):
         return (self.prefix / "bin/termux-x11").exists()
 
     def x11_install(self) -> list[tuple[str, list[str]]]:
-        if self.has_x11_server():
-            return []
-        options = ["-y", "-o", "Dpkg::Options::=--force-confold"]
-        return [("Termux-Paketquelle für Fenster einschalten", ["pkg", "install", *options, "x11-repo"]),
-                ("Anzeige für Termux installieren", ["pkg", "install", *options, "termux-x11-nightly"])]
+        options, steps = ["-y", "-o", "Dpkg::Options::=--force-confold"], []
+        if not self.has_x11_server():
+            steps += [("Termux-Paketquelle für Fenster einschalten", ["pkg", "install", *options, "x11-repo"]),
+                      ("Anzeige für Termux installieren", ["pkg", "install", *options, "termux-x11-nightly"])]
+        if not self.has_sound_server():
+            steps.append(("Tonausgabe für Termux installieren", ["pkg", "install", *options, "pulseaudio"]))
+        return steps
 
-    def x11_server(self) -> list[str]:
-        return ["env", f"TMPDIR={self.prefix / 'tmp'}", str(self.prefix / "bin/termux-x11"), f":{self.display}"]
+    def x11_server(self, fast: bool = False) -> list[str]:
+        # Ohne „-legacy-drawing“ zeigen manche Grafikchips nur ein schwarzes Bild (siehe README von Termux:X11).
+        return ["env", f"TMPDIR={self.prefix / 'tmp'}", str(self.prefix / "bin/termux-x11"), f":{self.display}", *([] if fast else ["-legacy-drawing"])]
+
+    def x11_facts(self) -> list[str]:
+        facts = []
+        for name in ("ro.product.model", "ro.build.version.release", "ro.board.platform", "ro.hardware.egl"):
+            result = self._run("/system/bin/getprop", name)
+            facts.append(f"{name}: {result.stdout.strip() if result and result.stdout.strip() else 'nicht verfügbar'}")
+        result = self._run("dpkg-query", "-W", "-f", "${Package} ${Version}\n", "termux-x11-nightly", "pulseaudio", "proot", "proot-distro")
+        facts += result.stdout.split("\n")[:-1] if result else []
+        # Termux darf nur seine eigenen Meldungen lesen, dazu gehört der X-Server.
+        result = self._run("/system/bin/logcat", "-d", "-t", "60", "-s", "LorieNative:V", "Lorie:V", "Xlorie:V", "LorieTransport:V", "CmdEntryPoint:V", timeout=8)
+        return [*facts, *(["Meldungen von Termux:X11:", *result.stdout.splitlines()[-40:]] if result and result.stdout.strip() else [])]
+
+    # --- Ton ------------------------------------------------------------
+
+    def sound_socket(self) -> Path:
+        return self.prefix / "tmp/tabdesk-ton/native"
+
+    def sound_env(self) -> dict[str, str]:
+        return {"PULSE_SERVER": f"unix:{GUEST_SOUND}/native"}
+
+    def has_sound_server(self) -> bool:
+        return (self.prefix / "bin/pulseaudio").exists()
+
+    def sound_servers(self, other: bool = False) -> list[list[str]]:
+        sinks = [["module-sles-sink"], ["module-aaudio-sink"]]
+        if other:
+            sinks.reverse()
+        commands = [self._pulse(sink) for sink in sinks]
+        # Auf manchen Samsung-Geräten findet PulseAudio die Android-Tonbibliothek nur mit dieser Hilfe.
+        helper = Path("/system/lib64/libskcodec.so")
+        return commands + ([["env", f"LD_PRELOAD={helper}", *c] for c in commands] if helper.exists() else [])
 
     def x11_preferences(self, scale: int, first: bool) -> bool:
         wanted = ["displayResolutionMode:scaled", f"displayScale:{scale}"]

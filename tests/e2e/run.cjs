@@ -1,7 +1,8 @@
 // Bedienungstests in Chromium: node tests/e2e/run.cjs [Python] [Ordner für Bildschirmfotos] [Teil/Teile]
+// NUR=Wort startet nur Tests mit diesem Wort im Namen.
 // Mit „1/3“, „2/3“, „3/3“ laufen die Tests aufgeteilt, jeder Teil mit eigenem Server.
 const { chromium } = require('playwright');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
@@ -39,7 +40,7 @@ async function finger(page) {
 
 test('Anmeldung entfernt den Startcode aus der Adresse', false, async (p) => {
   assert.equal(new URL(p.url()).hash, '');
-  assert.equal(await p.locator('.desk-icon').count(), 9);
+  assert.equal(await p.locator('.desk-icon').count(), 12);
   await shot(p, 'schreibtisch');
   await p.reload();
   await p.locator('.start').waitFor();
@@ -247,12 +248,115 @@ test('Finger: Mehrfachauswahl', true, async (p) => {
   await shot(p, 'touch-auswahl');
 });
 
+test('Texteditor: neu, bearbeiten, suchen, ungespeichert schließen', false, async (p, root) => {
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await go(p, 'Dokumente');
+  await item(p, 'Notizen.txt').click({ button: 'right' });
+  await menuItem(p, 'Bearbeiten').click();
+  const w = p.locator('.window', { has: p.locator('.editor') });
+  const area = w.locator('textarea');
+  await area.fill(`${'Zeile mit Text\n'.repeat(300)}Nadel im Heu\nEnde`);
+  await w.locator('.title', { hasText: '●' }).waitFor();
+  await w.getByLabel('Im Text suchen').fill('nadel');
+  await w.getByText('1 von 1').waitFor();
+  assert.ok(await area.evaluate((a) => a.scrollTop) > 1000, 'springt zur Fundstelle');
+  const [hit, box] = [await w.locator('.edit-hit').boundingBox(), await area.boundingBox()];
+  assert.ok(hit.y > box.y && hit.y < box.y + box.height && hit.width > 30);
+  await shot(p, 'editor');
+  await area.press('Control+s');
+  await w.getByText('Gespeichert', { exact: true }).waitFor();
+  assert.ok(fs.readFileSync(path.join(root, 'Dokumente/Notizen.txt'), 'utf8').endsWith('Nadel im Heu\nEnde'));
+  // Von außen geändert, dann ungespeichert schließen.
+  await area.press('Control+End');
+  await area.pressSequentially('!');
+  fs.writeFileSync(path.join(root, 'Dokumente/Notizen.txt'), 'von außen');
+  await w.getByRole('button', { name: 'Schließen' }).click();
+  await p.locator('.dialog').getByRole('button', { name: 'Speichern', exact: true }).click();
+  await p.locator('.dialog', { hasText: 'woanders geändert' }).getByRole('button', { name: 'Neu laden' }).click();
+  await p.waitForFunction(() => document.querySelector('.editor textarea').value === 'von außen');
+  await w.getByRole('button', { name: 'Schließen' }).click();
+  await w.waitFor({ state: 'detached' });
+});
+
+test('Archiv mit Passwort entpacken', true, async (p, root) => {
+  const tool = ['7zz', '7z'].find((n) => spawnSync(n, ['i']).status === 0);
+  if (!tool) return;
+  fs.writeFileSync(path.join(root, 'Dokumente/geheimtext.txt'), 'geheim');
+  spawnSync(tool, ['a', '-pabc', '-mhe=on', path.join(root, 'Downloads/geheim.7z'), path.join(root, 'Dokumente/geheimtext.txt')]);
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).tap();
+  await go(p, 'Downloads');
+  await (await finger(p)).longPress(item(p, 'geheim.7z'));
+  await menuItem(p, 'Entpacken').tap();
+  const ask = p.locator('.dialog');
+  await ask.locator('h2', { hasText: 'mit einem Passwort' }).waitFor();
+  await ask.getByLabel('Passwort').fill('falsch');
+  await ask.getByRole('button', { name: 'Entpacken' }).tap();
+  await ask.locator('h2', { hasText: 'stimmt nicht' }).waitFor();
+  await ask.getByLabel('Passwort').fill('abc');
+  await ask.getByRole('button', { name: 'Entpacken' }).tap();
+  await item(p, 'geheim').waitFor();
+  assert.equal(fs.readFileSync(path.join(root, 'Downloads/geheim/geheimtext.txt'), 'utf8'), 'geheim');
+});
+
+test('Programmkatalog: laden, suchen, Plan ansehen', false, async (p) => {
+  await p.locator('.desk-icon', { hasText: /^Programme$/ }).click();
+  const w = win(p, 'Programme');
+  await w.getByRole('button', { name: 'Katalog laden' }).click();
+  await w.locator('.choice', { hasText: 'GIMP' }).waitFor();
+  await shot(p, 'katalog');
+  const field_ = w.getByLabel('Programm suchen oder GitHub-Link einfügen');
+  await field_.fill('passwörter');
+  await w.locator('h2', { hasText: 'Im Katalog' }).waitFor();
+  assert.equal(await w.locator('.choice').count(), 1);
+  await field_.fill('gibtesnicht');
+  await w.getByText('Nichts gefunden').waitFor();
+  if (spawnSync('apt-cache', ['show', 'geany']).status !== 0) return;
+  await field_.fill('geany');
+  await w.locator('.choice', { hasText: 'Geany' }).click();
+  await w.getByText('Aus der Paketsammlung von Debian').waitFor();
+  await shot(p, 'katalog-plan');
+  await w.getByRole('button', { name: 'Zurück' }).click();
+  await w.locator('.choice', { hasText: 'Geany' }).waitFor();
+});
+
+test('Updates: prüfen, aktualisieren, zurück zur vorigen Version. Speicher', false, async (p, root) => {
+  await installDemo(p);
+  const repo = path.join(root, '../github/ich/bild-info');
+  fs.appendFileSync(path.join(repo, 'main.py'), '# neu\n');
+  spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'neu']);
+  while (await p.locator('.window').count()) await p.locator('.window.active').getByRole('button', { name: 'Schließen' }).click();
+  await p.locator('.desk-icon', { hasText: 'Updates' }).click();
+  const w = win(p, 'Updates');
+  await w.locator('h2', { hasText: 'Update' }).waitFor({ timeout: 20000 });
+  const row = w.locator('.care-row', { hasText: 'bild-info' });
+  await shot(p, 'updates');
+  await row.getByRole('button', { name: 'Aktualisieren' }).click();
+  await win(p, 'Programme').getByRole('button', { name: 'Aktualisieren', exact: true }).click();
+  const page = win(p, 'bild-info');
+  await page.getByRole('button', { name: 'Vorige Version' }).click({ timeout: 30000 });
+  await p.locator('.dialog').getByRole('button', { name: 'Vorige Version nehmen' }).click();
+  await p.locator('.note', { hasText: 'andere Version' }).waitFor();
+  await row.getByText('neuer Stand auf GitHub').waitFor({ state: 'attached' });
+  while (await p.locator('.window').count()) await p.locator('.window.active').getByRole('button', { name: 'Schließen' }).click();
+  await p.locator('.desk-icon', { hasText: 'Speicher' }).click();
+  const s = win(p, 'Speicher');
+  await s.locator('.use-row', { hasText: 'bild-info' }).waitFor({ timeout: 20000 });
+  await shot(p, 'speicher');
+  await s.locator('.care-row', { hasText: 'Vorige Versionen' }).getByRole('button', { name: 'Löschen' }).click();
+  await p.locator('.dialog').getByRole('button', { name: 'Endgültig löschen' }).click();
+  await s.locator('.care-row', { hasText: 'Vorige Versionen' }).waitFor({ state: 'detached' });
+  await s.locator('.use-row', { hasText: 'bild-info' }).click();
+  await page.getByRole('button', { name: 'Deinstallieren' }).click();
+  await p.locator('.dialog').getByRole('button', { name: 'Deinstallieren' }).click();
+  await p.locator('.desk-icon', { hasText: 'bild-info' }).waitFor({ state: 'detached' });
+});
+
 // Installiert das Beispielprogramm und lässt sein Fenster offen.
 async function installDemo(p) {
   await p.locator('.desk-icon', { hasText: /^Programme$/ }).click();
   const store = win(p, 'Programme');
-  await store.getByLabel('Link zum GitHub-Projekt').fill('https://github.com/ich/bild-info');
-  await store.getByRole('button', { name: 'Prüfen' }).click();
+  await store.getByLabel('Programm suchen oder GitHub-Link einfügen').fill('https://github.com/ich/bild-info');
+  await store.getByRole('button', { name: 'Weiter' }).click();
   await store.getByRole('button', { name: 'Installieren', exact: true }).waitFor();
   await shot(p, 'pruefung');
   await store.getByRole('button', { name: 'Installieren', exact: true }).click();
@@ -263,8 +367,8 @@ const termText = (p) => p.locator('.window.active .xterm-rows');
 
 test('Programm: prüfen, installieren, Datei antippen, starten, stoppen, anpassen, entfernen', true, async (p, root) => {
   await p.locator('.desk-icon', { hasText: /^Programme$/ }).tap();
-  await p.getByLabel('Link zum GitHub-Projekt').fill('https://github.com/ich/fehlt');
-  await p.getByRole('button', { name: 'Prüfen' }).tap();
+  await p.getByLabel('Programm suchen oder GitHub-Link einfügen').fill('https://github.com/ich/fehlt');
+  await p.getByRole('button', { name: 'Weiter' }).tap();
   await p.locator('.dialog', { hasText: 'Dieses Projekt gibt es nicht' }).getByRole('button', { name: 'Verstanden' }).tap();
   await win(p, 'Programme').getByRole('button', { name: 'Schließen' }).tap();
   await installDemo(p);
@@ -421,7 +525,20 @@ test('Linux-Desktop: einrichten, öffnen, wechseln, beenden', false, async (p) =
   if (!await start.waitFor({ timeout: 4000 }).then(() => true, () => false)) return; // ohne XFCE auf diesem Rechner
   await shot(p, 'linux-desktop');
   await start.click();
-  await w.locator('button', { hasText: 'Zum Linux-Desktop wechseln' }).waitFor();
+  await w.locator('button', { hasText: 'Zum Linux-Desktop wechseln' }).waitFor({ timeout: 60000 });
+  await w.getByRole('button', { name: 'Ich sehe nur Schwarz' }).click();
+  await p.locator('.dialog h2', { hasText: 'startet noch' }).waitFor();
+  await p.locator('.dialog').getByRole('button', { name: 'Schließen' }).click();
+  await p.locator('.note', { hasText: 'Der Linux-Desktop startet' }).waitFor({ state: 'detached', timeout: 60000 });
+  await w.getByRole('button', { name: 'Ich sehe nur Schwarz' }).click();
+  await p.locator('.dialog h2', { hasText: 'XFCE läuft und zeichnet richtig' }).waitFor();
+  await p.locator('.dialog summary').click();
+  await shot(p, 'linux-bericht');
+  await p.locator('.dialog').getByRole('button', { name: 'Schließen' }).click();
+  await w.getByRole('button', { name: 'Schnell' }).click();
+  await w.locator('.callout', { hasText: 'nach einem Neustart' }).waitFor();
+  await w.getByRole('button', { name: 'Sicher' }).click();
+  await w.locator('.callout').waitFor({ state: 'detached' });
   await p.locator('.pin[title="Laufende Programme"]').click();
   const row = win(p, 'Laufende Programme').locator('.run-row', { hasText: 'Linux-Desktop' });
   await row.locator('button[aria-label="Zum Fenster wechseln"]').waitFor();
@@ -483,8 +600,8 @@ test('Hochformat: Fenster füllt den Bildschirm, nichts ragt heraus', true, asyn
 
 test('Fehler wird erklärt', true, async (p) => {
   await p.locator('.desk-icon', { hasText: /^Programme$/ }).tap();
-  await win(p, 'Programme').getByLabel('Link zum GitHub-Projekt').fill('https://github.com/ich/abbruch');
-  await win(p, 'Programme').getByRole('button', { name: 'Prüfen' }).tap();
+  await win(p, 'Programme').getByLabel('Programm suchen oder GitHub-Link einfügen').fill('https://github.com/ich/abbruch');
+  await win(p, 'Programme').getByRole('button', { name: 'Weiter' }).tap();
   await win(p, 'Programme').getByRole('button', { name: 'Installieren', exact: true }).tap();
   const form = p.locator('.window.active .program-page');
   await form.getByRole('button', { name: 'Starten' }).waitFor({ timeout: 30000 });
@@ -554,7 +671,7 @@ async function startServer() {
   };
   let failed = 0;
   let state;
-  const mine = tests.filter((_, i) => i % parts === part - 1);
+  const mine = tests.filter((_, i) => i % parts === part - 1).filter((t) => t.name.includes(process.env.NUR || ''));
   for (const { name, touch, run } of mine) {
     const context = await browser.newContext({ viewport: TABLET, hasTouch: touch, isMobile: touch, locale: 'de-DE', reducedMotion: 'reduce', storageState: state });
     const page = await context.newPage();

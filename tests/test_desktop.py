@@ -13,8 +13,8 @@ import zipfile
 import pytest
 
 from direct import DirectPlatform
-from tabdesk import analyze, web
-from tabdesk.desktop import explain_start, session_files
+from tabdesk import analyze, web, x11probe
+from tabdesk.desktop import Desktop, explain_start, session_files
 from tabdesk.platforms.termux import TermuxPlatform
 from tabdesk.runner import Run, Step
 from test_programs import github, install  # noqa: F401
@@ -66,6 +66,50 @@ def test_window_program_opens_and_everything_stops(client, parts, platform, gith
     assert run.state == "stopped" and shown[-1] == "zurück" and session.state == "running"
     runner.stop(session.id, wait=True)
     assert session.state == "stopped" and not desktop.ready()
+
+
+@pytest.mark.skipif(not XFCE or not shutil.which("pulseaudio"), reason="XFCE oder PulseAudio fehlt")
+def test_opens_only_when_painted_and_plays_sound(client, parts, platform, monkeypatch):
+    runner, desktop, seen = parts["runner"], parts["desktop"], []
+    real = x11probe.look
+    monkeypatch.setattr(x11probe, "look", lambda path: seen.append(real(path)) or seen[-1])
+    monkeypatch.setattr(platform, "show_x11", lambda: seen.append("gezeigt") or True)
+    monkeypatch.setattr(platform, "sound_servers", lambda other=False: [["false"], platform._pulse(["module-null-sink"])])
+    assert client.post("/api/desktop/open").status_code == 200
+    shown = seen.index("gezeigt")
+    assert Desktop.painted(seen[shown - 1]) and not Desktop.painted(seen[0]), "erst wechseln, wenn etwas zu sehen ist"
+    session = desktop.session()
+    until(lambda: platform.sound_socket().exists())
+    assert b"andere" in session.data, "zweite Tonausgabe übernimmt"
+    env = {**os.environ, **platform.sound_env()}
+    record = subprocess.Popen(["parec", "-d", "@DEFAULT_MONITOR@", "--format=s16le", "--latency-msec=50"], stdout=subprocess.PIPE, env=env)
+    response = client.post("/api/desktop/sound")
+    assert response.status_code == 200, response.json
+    time.sleep(0.5)
+    record.terminate()
+    assert max(record.communicate()[0]) > 0, "Ton kommt an"
+    report = client.post("/api/desktop/report").json
+    assert report["state"] == "anzeige" and "xfwm4" in report["text"] and "Bereit nach" in report["text"]
+    assert not client.get("/api/desktop").json["stale"]
+    client.http.put("/api/settings", json={"display": "schnell", "sound": "aus"}, headers=client.headers)
+    assert client.get("/api/desktop").json["stale"] and client.post("/api/desktop/sound").json["code"] == "sound"
+    assert client.post("/api/desktop/restart").json["stale"] is False and session.done.is_set()
+    runner.stop(desktop.session().id, wait=True)
+    assert client.post("/api/desktop/report").json["state"] == "aus" and not platform.sound_socket().exists()
+
+
+@pytest.mark.skipif(not shutil.which("Xvfb"), reason="Xvfb fehlt")
+def test_report_tells_black_screen_apart(client, parts, platform):
+    runner = parts["runner"]
+    run = runner.start(Run("Linux-Desktop", "desktop", [Step("Start", platform.x11_server())]))
+    until(parts["desktop"].ready)
+    now = x11probe.look(str(platform.x11_socket()))
+    assert (now["width"], now["height"], now["wm"], now["black"]) == (1555, 973, False, 1.0)
+    assert client.post("/api/desktop/report").json["state"] == "laedt"
+    run.extra["ready"] = 1
+    assert client.post("/api/desktop/report").json["state"] == "xfce"
+    runner.stop(run.id, wait=True)
+    assert x11probe.look(str(platform.x11_socket())) is None
 
 
 def test_only_one_apt_at_a_time(parts):
@@ -137,7 +181,9 @@ def test_termux_commands(tmp_path, monkeypatch):
     command = platform.debian_command(["app"], env={"DISPLAY": ":7"})
     assert f"{tmp_path}/usr/tmp/.X11-unix:/tmp/.X11-unix" in command and command[-1] == "app"
     assert not any(".X11-unix" in part for part in platform.debian_command(["app"]))
-    assert platform.x11_server()[-1] == ":7" and len(platform.x11_install()) == 2
+    assert platform.x11_server(True)[-1] == ":7" and platform.x11_server()[-1] == "-legacy-drawing" and len(platform.x11_install()) == 3
+    assert f"{tmp_path}/usr/tmp/tabdesk-ton:/tmp/tabdesk-ton" in platform.debian_command(["app"], env=platform.sound_env())
+    assert "module-aaudio-sink" in platform.sound_servers(True)[0] and "module-sles-sink" in platform.sound_servers()[0]
     monkeypatch.setenv("TERMUX_APP__APK_RELEASE", "GITHUB")
     assert "sharedUid" in platform.x11_apk()
     monkeypatch.setenv("TERMUX_APP__APK_RELEASE", "F_DROID")

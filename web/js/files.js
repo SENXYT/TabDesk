@@ -41,13 +41,24 @@ export async function transfer(op, items, dest) {
   return runJob(job);
 }
 
-export async function runJob(job) {
+/** Entpackt ein Archiv und fragt nach dem Passwort, wenn es geschützt ist. */
+async function extract(path, password = '') {
+  let locked = null;
+  await runJob(await api.post('extract', { path, password }), (error) => { if (error.code === 'encrypted') locked = error; return Boolean(locked); });
+  if (!locked) return;
+  const given = await askText({ title: locked.message, label: 'Passwort', ok: 'Entpacken', submit: (text) => { if (!text) throw locked; return text; } });
+  if (given) await extract(path, given);
+}
+
+/** onError darf einen Fehler selbst behandeln und liefert dann true. */
+export async function runJob(job, onError = () => false) {
   const note = notify({ title: job.title, running: true, action: { label: 'Abbrechen', run: () => guard(() => api.post(`jobs/${job.id}/cancel`)) } });
   try {
     const result = await api.waitForJob(job, (done, total) => note.update({ done, total, text: total ? `${fmt.size(done)} von ${fmt.size(total)}` : fmt.size(done) }));
     note.update({ running: false, type: 'ok', text: 'Fertig', action: null });
     return result;
   } catch (error) {
+    if (onError(error)) { note.update({ running: false, type: 'info', text: error.message, action: null }); note.hide(); return null; }
     note.update({ running: false, type: error.code === 'cancelled' ? 'info' : 'error', text: [error.message, error.hint].join(' '), action: null });
     return null;
   } finally {
@@ -445,7 +456,8 @@ export class FileManager {
     return [
       one ? { label: 'Öffnen', icon: 'open', action: () => this.open(one) } : null,
       one && !one.dir ? { label: 'Öffnen mit …', icon: 'grid', action: () => hooks.openWith(one, this.shown) } : null,
-      one?.kind === 'archive' ? { label: 'Entpacken', icon: 'extract', action: () => guard(async () => runJob(await api.post('extract', { path: one.path }))) } : null,
+      one && hooks.canEdit(one) ? { label: 'Bearbeiten', icon: 'rename', action: () => hooks.openEditor(one.path) } : null,
+      one?.kind === 'archive' ? { label: 'Entpacken', icon: 'extract', action: () => guard(() => extract(one.path)) } : null,
       '-',
       { label: 'Kopieren', icon: 'copy', action: () => this.clip('copy') },
       { label: 'Ausschneiden', icon: 'cut', disabled: fixed, action: () => this.clip('move') },
@@ -465,6 +477,7 @@ export class FileManager {
     return [
       { label: 'Einfügen', icon: 'paste', disabled: !clipboard, action: () => this.paste() },
       { label: 'Neuer Ordner', icon: 'newfolder', action: () => this.newFolder() },
+      { label: 'Neue Textdatei', icon: 'Dokumente', action: () => hooks.newText(this.path, askText) },
       { label: 'Vom Tablet importieren', icon: 'import', action: () => this.import() },
       '-',
       { label: 'Alles auswählen', icon: 'select', action: () => this.selectAll() },

@@ -2,6 +2,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 
@@ -433,7 +434,7 @@ def test_analysis_never_leaves_project(tmp_path):
 # --- Installieren, starten, aktualisieren, entfernen --------------------------------------------------
 
 
-def test_whole_life(client, parts, github, root, tmp_path):
+def test_whole_life(client, parts, github, root, tmp_path, monkeypatch):
     url = github({"main.py": DEMO, "README.md": "x"})
     plan, run = install(client, parts, url)
     assert run.state == "done", bytes(run.data).decode()
@@ -465,8 +466,26 @@ def test_whole_life(client, parts, github, root, tmp_path):
     assert run.state == "done"
     new = client.get("/api/programs/demo").json
     assert new["version"] != program["version"] and new["values"]["--groesse"] == "7"
-    assert [p.name for p in (tmp_path / "programme/demo").iterdir()] == [new["version"]]
+    assert {p.name for p in (tmp_path / "programme/demo").iterdir()} == {program["version"], new["version"]}, "die alte Version bleibt für den Rückweg"
     assert (tmp_path / "programme/demo" / new["version"] / "code/konfig.txt").read_text() == "meins"
+
+    # Zurück zur alten Version und wieder vor. Aufräumen lässt beide stehen.
+    (tmp_path / "programme/demo" / new["version"] / "code/spaeter.txt").write_text("x")
+    parts["programs"].clean_up()
+    back = client.post("/api/programs/demo/back").json
+    assert back["version"] == program["version"] and back["previous"]["version"] == new["version"] and back["values"]["--groesse"] == "7"
+    assert (tmp_path / "programme/demo" / program["version"] / "code/spaeter.txt").exists()
+    text = lambda: bytes(wait(parts["runner"], client.post("/api/programs/demo/start", values=values, extra="").json["id"]).data)  # noqa: E731
+    assert b"NEU" not in text()
+    monkeypatch.setattr(parts["programs"], "apt_update", lambda job: None)  # nicht wirklich ins Netz
+    assert client.job(client.post("/api/updates"))["result"]["programs"] == [{"id": "demo", "name": "demo", "state": "new", "text": "neuer Stand auf GitHub", "version": program["version"]}]
+    assert client.post("/api/programs/demo/back").json["version"] == new["version"] and b"NEU" in text()
+    use = client.job(client.post("/api/storage"))["result"]
+    assert use["programs"][0]["size"] > 0 < use["programs"][0]["previous"] and {f["name"] for f in use["folders"]} >= {"Bilder", "Downloads"}
+    assert client.job(client.post("/api/storage/clean", what="previous"))["state"] == "error", "nur nach Nachfrage"
+    assert client.job(client.post("/api/storage/clean", what="previous", confirm=True))["state"] == "done"
+    assert [p.name for p in (tmp_path / "programme/demo").iterdir()] == [new["version"]]
+    assert client.post("/api/programs/demo/back").json["code"] == "no_previous"
 
     assert client.post("/api/programs/demo/uninstall").status_code == 400
     assert client.job(client.post("/api/programs/demo/uninstall", confirm=True, keep=True))["state"] == "done"
@@ -577,7 +596,7 @@ def test_program_from_deb_menu_entry(client, parts, github, monkeypatch, platfor
     monkeypatch.setattr(parts["runner"], "write", lambda *args: None)
     monkeypatch.setattr(platform, "run_debian", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, listing if argv[0] == "dpkg" else menu, ""))
     (platform.programs_dir() / "demo/v-1/code").mkdir(parents=True)
-    plan = {"id": "demo", "version": "v-1", "repo": "Demo", "gui": "", "install": {"package": "demo"}}
+    plan = {"id": "demo", "version": "v-1", "repo": "Demo", "gui": "", "install": {"package": "demo"}, "start": 0, "starts": [{"fields": []}]}
     programs._find_apt_program(plan, run)
     assert plan["binary"] == "/opt/Mein Demo/demo" and plan["gui"] == "Linux"
 
@@ -792,3 +811,10 @@ def test_bad_download_links(client, url):
 def test_github_links(client):
     assert client.post("/api/downloads", url="https://github.com/a/b").json["code"] == "repo"
     assert web.check_url("https://github.com/a/b/blob/main/x.pdf") == "https://github.com/a/b/raw/main/x.pdf"
+
+
+def test_program_may_close_its_terminal_before_it_ends(parts):
+    """rm und andere schließen kurz vor dem Ende alle Ausgaben. Das darf nicht als Abbruch zählen."""
+    code = "import os, time\nfor n in (0, 1, 2): os.close(n)\ntime.sleep(0.3)"
+    run = parts["runner"].start(Run("x", "install", [Step("a", [sys.executable, "-c", code]), Step("b", ["true"])]))
+    assert run.done.wait(10) and (run.state, run.code) == ("done", 0)

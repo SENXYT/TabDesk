@@ -18,7 +18,7 @@ WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 STANDARD_FOLDERS = ["Downloads", "Dokumente", "Bilder", "Videos", "Musik", "Ergebnisse"]
 TRASH_NAME = ".Papierkorb"
 
-DEFAULT_SETTINGS = {"theme": "auto", "view": "grid", "sort": "name", "desc": False, "scale": 1, "wall": "lagune", "desktop": "normal"}
+DEFAULT_SETTINGS = {"theme": "auto", "view": "grid", "sort": "name", "desc": False, "scale": 1, "wall": "lagune", "desktop": "normal", "display": "sicher", "sound": "an"}
 _ALLOWED = {
     "theme": ("auto", "light", "dark"),
     "view": ("grid", "list"),
@@ -26,6 +26,8 @@ _ALLOWED = {
     "desc": (True, False),
     "wall": ("lagune", "abendrot", "nordlicht", "graphit"),
     "desktop": ("klein", "normal", "gross"),
+    "display": ("sicher", "schnell"),
+    "sound": ("an", "anders", "aus"),
     "scale": (0.9, 1, 1.15, 1.3),
 }
 

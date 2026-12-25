@@ -27,7 +27,7 @@ export class Win {
     this.maxButton = button('max', 'Maximieren', () => this.toggleMax());
     this.bar = h('header', { class: 'titlebar' }, h('span', { class: 'title-icon' }, appIcon()), this.titleEl,
       button('min', 'Minimieren', () => this.minimize()), this.maxButton,
-      button('close', 'Schließen', () => this.close(), { class: 'icon-button close' }));
+      button('close', 'Schließen', () => this.leave(), { class: 'icon-button close' }));
     this.body = h('div', { class: 'window-body' }, content);
     this.el = h('section', { class: 'window', tabIndex: -1, 'aria-label': title }, this.bar, this.body,
       ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map((d) => h('div', { class: `resize ${d}`, data: { dir: d } })));
@@ -66,6 +66,13 @@ export class Win {
   }
 
   toggleMax() { this.snapped = null; this.maximized = !this.maximized; this.#apply(); }
+
+  /** Schließen durch den Nutzer. Ein Fenster mit ungespeicherten Änderungen darf vorher fragen. */
+  async leave() {
+    if (this.asking) return;
+    this.asking = true;
+    try { if (!this.mayClose || await this.mayClose()) this.close(); } finally { this.asking = false; }
+  }
 
   close() {
     const i = windows.indexOf(this);

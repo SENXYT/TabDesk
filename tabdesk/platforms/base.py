@@ -13,6 +13,8 @@ GUEST_FILES = "/TabDesk"
 CONTAINER = "debian"
 # Hier liegen installierte Programme innerhalb von Debian.
 GUEST_PROGRAMS = "/root/tabdesk-programme"
+# In diesem Ordner liegt in Debian der Anschluss für den Ton.
+GUEST_SOUND = "/tmp/tabdesk-ton"
 
 
 class Platform:
@@ -66,6 +68,10 @@ class Platform:
             folder = self.x11_socket().parent
             folder.mkdir(parents=True, exist_ok=True)
             cmd += ["--bind", f"{folder}:/tmp/.X11-unix"]
+        if (env or {}).get("PULSE_SERVER"):
+            folder = self.sound_socket().parent
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            cmd += ["--bind", f"{folder}:{GUEST_SOUND}"]
         for key, value in (env or {}).items():
             cmd += ["--env", f"{key}={value}"]
         return [*cmd, "--", *argv]
@@ -117,8 +123,35 @@ class Platform:
     def x11_install(self) -> list[tuple[str, list[str]]]:
         return []
 
-    def x11_server(self) -> list[str]:
+    def x11_server(self, fast: bool = False) -> list[str]:
+        """fast: schnellere Anzeige, die auf manchen Tablets schwarz bleibt."""
         return ["Xvfb", f":{self.display}", "-screen", "0", "1555x973x24", "-nolisten", "tcp"]
+
+    # --- Ton -------------------------------------------------------------------
+
+    def sound_socket(self) -> Path:
+        """Nur über diese Datei ist der Ton erreichbar, nicht über das Netz: Andere Apps kommen so nicht heran."""
+        return self.state_dir() / "ton/native"
+
+    def sound_env(self) -> dict[str, str]:
+        return {"PULSE_SERVER": f"unix:{self.sound_socket()}"}
+
+    def has_sound_server(self) -> bool:
+        return bool(shutil.which("pulseaudio"))
+
+    def sound_servers(self, other: bool = False) -> list[list[str]]:
+        """Mögliche Befehle für die Tonausgabe, der beste zuerst. other: andere Reihenfolge."""
+        return [self._pulse(["module-null-sink"])]
+
+    def _pulse(self, sink: list[str]) -> list[str]:
+        folder = self.sound_socket().parent
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return ["pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no", "--exit-idle-time=-1", "--disable-shm=yes", "--log-level=error",
+                "-L", " ".join(sink), "-L", f"module-native-protocol-unix auth-anonymous=1 socket={self.sound_socket()}", "-L", "module-suspend-on-idle timeout=8"]
+
+    def x11_facts(self) -> list[str]:
+        """Angaben für den Bericht, wenn der Desktop nicht zu sehen ist."""
+        return []
 
     def x11_preferences(self, scale: int, first: bool) -> bool:
         return True
@@ -156,6 +189,13 @@ class Platform:
         return subprocess.run(
             self.debian_command(argv, **kw), capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
         )
+
+    def seven_zip(self) -> str | None:
+        """Programm 7-Zip für 7Z, RAR und Archive mit Passwort."""
+        return next((p for n in ("7zz", "7z", "7za") if (p := shutil.which(n))), None)
+
+    def install_seven_zip(self) -> bool:
+        return False
 
     # --- Systemprüfung ----------------------------------------------------
 

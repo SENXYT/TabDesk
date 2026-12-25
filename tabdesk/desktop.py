@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import shutil
+import struct
+import subprocess
 import sys
 import threading
 import time
+import wave
 from pathlib import Path
 from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
 
-from . import procs
+import psutil
+
+from . import __version__, procs, x11probe
 from .config import STANDARD_FOLDERS, write_private
 from .errors import UserError
 from .platforms import Platform
-from .runner import Run, Runner, Step, Stopped
+from .runner import Run, Runner, Step, Stopped, strip_ansi
 from .x11session import answers
 
 log = logging.getLogger("tabdesk")
@@ -27,11 +33,13 @@ CORE = ["xfce4", "xfce4-terminal", "dbus-x11", "dbus", "adwaita-icon-theme", "fo
 LIBRARIES = [
     "libgl1", "libegl1", "libgl1-mesa-dri", "libxcb-cursor0", "libxkbcommon-x11-0", "libxcb-icccm4", "libxcb-image0", "libxcb-keysyms1", "libxcb-randr0", "libxcb-render-util0", "libxcb-shape0", "libxcb-xinerama0",
     "libnss3", "libgbm1", "libxss1", "libxtst6", "libsm6", ("libgtk-3-0t64", "libgtk-3-0"), ("libatk-bridge2.0-0t64", "libatk-bridge2.0-0"), ("libasound2t64", "libasound2"), "python3-tk",
+    "libpulse0", "pulseaudio-utils", "libasound2-plugins",
 ]
 APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "LC_ALL": "C.UTF-8"}
 # Vergrößerung in Prozent. Das Tab S10+ hat sehr feine Pixel, ohne sie wäre alles winzig.
 SCALES = {"klein": 150, "normal": 180, "gross": 210}
 CONFIG = "tabdesk-desktop"
+LOADING = 90  # Sekunden, die XFCE beim ersten Start auf dem Tablet brauchen darf
 SETUP = "linux.desktop"  # mit Punkt, damit kein Programm von GitHub so heißen kann
 
 
@@ -107,8 +115,17 @@ class Desktop:
     def status(self) -> dict:
         run = self.session()
         setup = next((r for r in self.runner.active() if r.kind == "install" and r.program == SETUP), None)
+        settings = self.settings.load()
         return {"app": self.platform.x11_app(), "installed": self.installed(), "running": run.id if run else None, "setup": setup.id if setup else None,
-                "apk": self.platform.x11_apk(), "size": self.settings.load()["desktop"]}
+                "apk": self.platform.x11_apk(), "size": settings["desktop"], "display": settings["display"], "sound": settings["sound"], "has_sound": self.has_sound(),
+                "stale": bool(run and run.extra.get("setup") != self._wanted())}  # läuft noch mit alten Einstellungen
+
+    def has_sound(self) -> bool:
+        return self.platform.has_sound_server() and self.platform.debian_has("paplay")
+
+    def _wanted(self) -> list[str]:
+        settings = self.settings.load()
+        return [settings["display"], settings["sound"]]
 
     def require(self) -> None:
         if self.platform.x11_app() is False or not self.installed():
@@ -178,6 +195,10 @@ class Desktop:
                 file.parent.mkdir(parents=True, exist_ok=True)
                 values = "startup-mode='cwd'\nsort-directories-first=true\nwindow-size=(1040, 720)\n"
                 file.write_text(f"[org/gtk/settings/file-chooser]\n{values}\n[org/gtk/gtk4/settings/file-chooser]\n{values}", "utf-8")
+        # Ältere Programme kennen nur ALSA. Ihr Ton geht damit auch an PulseAudio.
+        alsa = home / ".asoundrc"
+        if not alsa.exists() and not alsa.is_symlink():
+            alsa.write_text("pcm.!default { type pulse }\nctl.!default { type pulse }\n", "utf-8")
         # Tk kennt keine Lesezeichen, zeigt aber den Inhalt des Startordners.
         link = home / "TabDesk"
         if not link.exists() and not link.is_symlink():
@@ -195,14 +216,18 @@ class Desktop:
         self.require()
         self.configure()
         config = f"{self.platform.guest_home}/.config/{CONFIG}"
-        env = {procs.MARK: "{run}", **self._look(), "XDG_CONFIG_HOME": config, "XDG_CURRENT_DESKTOP": "XFCE", "XDG_RUNTIME_DIR": "/tmp/tabdesk-desktop"}
+        env = {procs.MARK: "{run}", **self._look(), **self._sound_env(), "XDG_CONFIG_HOME": config, "XDG_CURRENT_DESKTOP": "XFCE", "XDG_RUNTIME_DIR": "/tmp/tabdesk-desktop"}
         session = self.platform.debian_command(["sh", "-c", 'mkdir -p -m 700 "$XDG_RUNTIME_DIR" && exec dbus-run-session -- xfce4-session'], cwd=self.platform.guest_files, env=env)
         sign = self.platform.debian_home() / ".config" / CONFIG / "zurueck"
-        argv = [sys.executable, "-I", SESSION, str(self.platform.x11_socket()), "25", str(sign), *self.platform.x11_server(), "---", *session, "---", *self.platform.x11_hide()]
-        return self.runner.start(Run("Linux-Desktop", "desktop", [Step("Start", argv)]))
+        settings = self.settings.load()
+        sounds = self.platform.sound_servers(settings["sound"] == "anders") if self._sound_env() else []
+        argv = [sys.executable, "-I", SESSION, str(self.platform.x11_socket()), "25", str(sign), *self.platform.x11_server(settings["display"] == "schnell"), "---", *session, "---", *self.platform.x11_hide()]
+        run = Run("Linux-Desktop", "desktop", [Step("Start", [*argv, *(part for command in sounds for part in ("---", *command))])])
+        run.extra["setup"] = self._wanted()
+        return self.runner.start(run)
 
     def ensure(self, waiter: Run | None = None) -> None:
-        """Startet den Desktop, wenn er nicht läuft, und wartet, bis er Fenster anzeigen kann."""
+        """Startet den Desktop, wenn er nicht läuft, und wartet, bis er wirklich zu sehen ist."""
         with self.lock:
             run = self._launch()
         deadline = time.monotonic() + 30
@@ -212,6 +237,96 @@ class Desktop:
             if run.done.is_set() or time.monotonic() > deadline:
                 raise UserError(*explain_start(bytes(run.data[-8000:]).decode("utf-8", "replace")), 409, "desktop")
             time.sleep(0.2)
+        # Der X-Server allein ist nur eine schwarze Fläche. Erst wechseln, wenn XFCE sie gefüllt hat.
+        begin, told = time.monotonic(), False
+        while "ready" not in run.extra and not self.painted(now := x11probe.look(str(self.platform.x11_socket()))):
+            if waiter and waiter.stopping:
+                raise Stopped
+            if run.done.is_set():
+                raise UserError(*explain_start(bytes(run.data[-8000:]).decode("utf-8", "replace")), 409, "desktop")
+            waited = time.monotonic() - begin
+            if waited > 8 and now and now["wm"] and now["windows"] or waited > 25 and now is None:
+                break  # schwarzer Hintergrund des Nutzers, oder der X-Server gibt keine Auskunft
+            if waited > LOADING:
+                log.error("XFCE nach %d s nicht zu sehen: %s", waited, now)
+                if waiter and now:  # Fenster kann der X-Server trotzdem zeigen
+                    self.runner.write(waiter, "Der Linux-Desktop lädt noch. Das Programm startet trotzdem.\r\n".encode())
+                    return
+                raise UserError("Der Linux-Desktop lädt noch oder hängt.", "Warte eine Minute und versuche es noch einmal. Hilft das nicht, tippe im Fenster „Linux-Desktop“ auf „Ich sehe nur Schwarz“.", 409, "desktop")
+            if not told and waited > 1.5:
+                told = True
+                if waiter:
+                    self.runner.write(waiter, "Der Linux-Desktop lädt. Beim ersten Mal kann das eine Minute dauern …\r\n".encode())
+            time.sleep(0.4)
+        if "ready" not in run.extra:
+            run.extra["ready"] = round(time.time() - run.started, 1)
+            self.runner.write(run, f"Der Linux-Desktop ist bereit nach {run.extra['ready']} Sekunden.\r\n".encode())
+
+    @staticmethod
+    def painted(now: dict | None) -> bool:
+        """Leiste und Hintergrund sind da, und das Bild ist nicht schwarz."""
+        return bool(now and now["wm"] and now["windows"] and (now["black"] is None or now["black"] < 0.9))
+
+    def restart(self) -> dict:
+        """Neu starten, damit Anzeigeart oder Ton gelten. Offene Fensterprogramme enden dabei."""
+        run = self.session()
+        if run:
+            self.runner.stop(run.id, wait=True)
+        return self.open()
+
+    def report(self) -> dict:
+        """Findet heraus, warum nichts zu sehen ist, und schreibt einen Bericht zum Weitergeben."""
+        run = self.session() or next((r for r in reversed(list(self.runner.runs.values())) if r.kind == "desktop"), None)
+        now = x11probe.look(str(self.platform.x11_socket()))
+        settings = self.settings.load()
+        text = strip_ansi(bytes(run.data[-6000:])).decode("utf-8", "replace") if run else ""
+        if not run or run.done.is_set():
+            title, hint = explain_start(text) if run and run.state == "error" else ("Der Linux-Desktop läuft gerade nicht.", "Öffne ihn und tippe dann noch einmal hier.")
+            state = "aus"
+        elif not self.painted(now) and "ready" not in run.extra and time.time() - run.started < LOADING:
+            state, title, hint = "laedt", "Der Linux-Desktop startet noch.", "Bis er fertig ist, bleibt das Bild schwarz. Beim ersten Mal dauert das bis zu einer Minute. Schau dann noch einmal nach."
+        elif not now:
+            state, title, hint = "server", "Die Anzeige antwortet nicht.", "Beende den Linux-Desktop und öffne ihn neu."
+        elif not self.painted(now):
+            state, title, hint = "xfce", "Termux:X11 läuft, aber XFCE zeichnet nichts.", "Dann hilft die andere Anzeigeart nicht. Kopiere den Bericht und schicke ihn weiter."
+        else:
+            state, title, hint = "anzeige", "XFCE läuft und zeichnet richtig. Nur Termux:X11 zeigt das Bild nicht.", "Probiere die andere Anzeigeart."
+        processes = []
+        if run and not run.done.is_set():
+            for process in procs.by_run().get(run.id, []):
+                try:
+                    processes.append(process.name())
+                except psutil.Error:
+                    continue
+        lines = [f"TabDesk {__version__}, {self.platform.name}, {self.platform.arch()}", f"Ergebnis: {title}", f"Anzeigeart: {settings['display']}, Größe: {settings['desktop']}, Ton: {settings['sound']}",
+                 f"X-Server: {json.dumps(now)}", f"Bereit nach: {run.extra.get('ready', 'nie') if run else '-'}", f"Zustand: {run.state if run else '-'}, Code {run.code if run else '-'}",
+                 f"Prozesse: {', '.join(sorted(processes)) or '-'}", *self.platform.x11_facts(), "Ausgabe:", *text.splitlines()[-40:]]
+        return {"state": state, "title": title, "hint": hint, "text": "\n".join(lines)}
+
+    # --- Ton --------------------------------------------------------------------------
+
+    def _sound_env(self) -> dict[str, str]:
+        return self.platform.sound_env() if self.settings.load()["sound"] != "aus" and self.has_sound() else {}
+
+    def test_sound(self) -> None:
+        """Spielt einen kurzen Dreiklang aus Debian heraus, also auf demselben Weg wie die Programme."""
+        env = self._sound_env()
+        if not env:
+            raise UserError("Der Ton ist ausgeschaltet oder noch nicht eingerichtet.", "Sieh im Fenster „Linux-Desktop“ nach.", 409, "sound")
+        self.ensure()
+        file = self.platform.debian_home() / ".config" / CONFIG / "ton.wav"
+        rate = 22050
+        with wave.open(str(file), "wb") as out:
+            out.setparams((1, 2, rate, 0, "NONE", ""))
+            for tone in (523, 659, 784):
+                out.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(2 * math.pi * tone * i / rate) * min(1, i / 400, (rate // 3 - i) / 2000))) for i in range(rate // 3)))
+        try:
+            done = self.platform.run_debian(["paplay", f"{self.platform.guest_home}/.config/{CONFIG}/ton.wav"], timeout=20, cwd="/", env=env)
+        except subprocess.TimeoutExpired:
+            done = None
+        if done is None or done.returncode:
+            log.error("Ton: %s", done.stderr[-500:] if done else "Zeit abgelaufen")
+            raise UserError("Der Ton ließ sich nicht abspielen.", "Wähle bei „Ton“ die Einstellung „Andere Ausgabe“ und starte den Linux-Desktop neu.", 409, "sound")
 
     def show(self) -> bool:
         shown = self.platform.show_x11()
@@ -242,7 +357,7 @@ class Desktop:
 
     def program_env(self) -> dict[str, str]:
         """Umgebung für ein Programm, das in den Desktop hinein öffnet."""
-        return {**self._look(), "GDK_BACKEND": "x11", "QT_QPA_PLATFORM": "xcb", "SDL_VIDEODRIVER": "x11", "LIBGL_ALWAYS_SOFTWARE": "1",
+        return {**self._look(), **self._sound_env(), "GDK_BACKEND": "x11", "QT_QPA_PLATFORM": "xcb", "SDL_VIDEODRIVER": "x11", "LIBGL_ALWAYS_SOFTWARE": "1",
                 "ELECTRON_DISABLE_SANDBOX": "1", "QTWEBENGINE_DISABLE_SANDBOX": "1", "XDG_CURRENT_DESKTOP": "XFCE", "_JAVA_AWT_WM_NONREPARENTING": "0"}
 
     def back(self, ended: Run) -> None:

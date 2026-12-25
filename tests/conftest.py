@@ -47,12 +47,12 @@ class Client:
     def post(self, path, /, **body):
         return self.http.post(path, json=body, headers=self.headers)
 
-    def job(self, response):
+    def job(self, response, patience=500):
         import time
 
         assert response.status_code == 200, response.json
         job = response.json
-        for _ in range(500):
+        for _ in range(patience):
             if job["state"] != "running":
                 return job
             time.sleep(0.01)

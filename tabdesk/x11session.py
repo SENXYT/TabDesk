@@ -1,7 +1,8 @@
 """Hält X-Server und XFCE zusammen: Endet einer, endet auch der andere.
 
-Aufruf: x11session.py SOCKET ZEITLIMIT ZEICHEN X-SERVER-BEFEHL… --- XFCE-BEFEHL… --- ZURÜCK-BEFEHL…
+Aufruf: x11session.py SOCKET ZEITLIMIT ZEICHEN X-SERVER-BEFEHL… --- XFCE-BEFEHL… --- ZURÜCK-BEFEHL… [--- TON-BEFEHL…]…
 ZEICHEN ist eine Datei, die der Knopf „Zurück zu TabDesk“ anlegt. Dann läuft der ZURÜCK-BEFEHL.
+Von mehreren Ton-Befehlen läuft der erste, der nicht gleich wieder endet. Ohne Ton läuft der Desktop trotzdem.
 Läuft als eigenes Programm im Runner und braucht deshalb nur die Standardbibliothek.
 """
 
@@ -31,7 +32,7 @@ def main(argv: list[str]) -> int:
             groups.append([])
         else:
             groups[-1].append(part)
-    server, session, back = groups
+    server, session, back, *sounds = groups
     number = path.rsplit("X", 1)[-1]
     if answers(path):
         print("Es läuft schon ein X-Server mit dieser Nummer.", flush=True)
@@ -44,6 +45,8 @@ def main(argv: list[str]) -> int:
             pass
     os.makedirs(os.path.dirname(path), mode=0o1777, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    sound: subprocess.Popen | None = None
+    sound_since = 0.0
     children = [subprocess.Popen(server)]
     try:
         deadline = time.monotonic() + limit
@@ -54,6 +57,16 @@ def main(argv: list[str]) -> int:
             time.sleep(0.2)
         children.append(subprocess.Popen(session))
         while all(c.poll() is None for c in children):
+            if sounds and (sound is None or sound.poll() is not None):
+                if sound and time.monotonic() - sound_since < 5:
+                    print("Diese Tonausgabe geht nicht, TabDesk versucht eine andere." if len(sounds) > 1 else "Der Ton ist nicht verfügbar.", flush=True)
+                    sounds.pop(0)
+                if sounds:
+                    try:
+                        sound, sound_since = subprocess.Popen(sounds[0]), time.monotonic()
+                    except OSError as exc:
+                        print(f"Der Ton ist nicht verfügbar: {exc}", flush=True)
+                        sounds.clear()
             time.sleep(0.4)
             if os.path.lexists(sign):
                 os.unlink(sign)
@@ -61,6 +74,8 @@ def main(argv: list[str]) -> int:
                     subprocess.run(back, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
         return next(c.returncode for c in children if c.returncode is not None)
     finally:
+        if sound:
+            children.append(sound)
         for child in reversed(children):
             if child.poll() is None:
                 child.terminate()

@@ -110,7 +110,7 @@ function buildTaskbar() {
 
   const paintTasks = () => running.replaceChildren(...windows.map((w) => h('button', {
     type: 'button', class: `task${activeWindow() === w ? ' active' : ''}${w.minimized ? ' minimized' : ''}`, title: w.title, onclick: () => toggleFromTaskbar(w),
-    oncontextmenu: (e) => { e.preventDefault(); showMenu(e.clientX, 0, [{ label: 'Schließen', icon: 'close', action: () => w.close() }], { above: $('taskbar').getBoundingClientRect().top - 4 }); },
+    oncontextmenu: (e) => { e.preventDefault(); showMenu(e.clientX, 0, [{ label: 'Schließen', icon: 'close', action: () => w.leave() }], { above: $('taskbar').getBoundingClientRect().top - 4 }); },
   }, w.appIcon(), h('span', {}, w.title))));
   changes.addEventListener('change', paintTasks);
   const tick = () => {

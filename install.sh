@@ -61,7 +61,7 @@ setup_packages() {
     echo "      Aktualisieren hat nicht geklappt, ich versuche es mit den vorhandenen Paketen."
   fi
   if ! pkg install -y -o Dpkg::Options::=--force-confold \
-    python python-pip python-psutil python-pillow git proot-distro termux-tools; then
+    python python-pip python-psutil python-pillow git proot-distro termux-tools 7zip; then
     fail "Die Termux-Pakete konnten nicht geladen werden." \
       "Prüfe das Internet. Hilft das nicht, tippe „termux-change-repo“, wähle einen anderen Server und starte install.sh noch einmal."
   fi

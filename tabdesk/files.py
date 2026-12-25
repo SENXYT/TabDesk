@@ -217,8 +217,9 @@ class FileStore:
             data = handle.read(limit + 1)
         cut = len(data) > limit
         data = data[:limit]
+        encoding = "utf-8"
         if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-            text = data.decode("utf-16", "replace")
+            text, encoding = data.decode("utf-16", "replace"), "utf-16"
         elif b"\0" in data:
             raise UserError("Diese Datei ist kein Text.", "Öffne sie mit einem passenden Programm.", 415, "binary")
         else:
@@ -226,8 +227,59 @@ class FileStore:
                 # Am Schnitt kann ein Umlaut halbiert sein, das ist kein Fehler.
                 text = data.decode("utf-8-sig", "ignore" if cut else "strict")
             except UnicodeDecodeError:
-                text = data.decode("cp1252", "replace")
-        return {"text": text, "truncated": cut}
+                text, encoding = data.decode("cp1252", "replace"), "cp1252"
+            if data.startswith(b"\xef\xbb\xbf"):
+                encoding = "utf-8-sig"
+        eol = "\r\n" if "\r\n" in text else "\n"
+        return {"text": text, "truncated": cut, "encoding": encoding, "eol": eol, "stamp": self._stamp(path)}
+
+    @staticmethod
+    def _stamp(path: Path) -> str:
+        stat = path.stat()
+        return f"{stat.st_mtime_ns}-{stat.st_size}"
+
+    def write_text(self, vpath: object, text: object, stamp: object, encoding: object = "utf-8", eol: object = "\n") -> dict:
+        """Speichert einen bearbeiteten Text. stamp ist der Stand beim Öffnen: Hat sich die Datei seitdem geändert, wird nachgefragt."""
+        path = self.resolve(vpath)
+        if not path.is_file() or not isinstance(text, str):
+            raise UserError("Das ist keine Textdatei.")
+        text = text.replace("\r\n", "\n")
+        if eol == "\r\n":
+            text = text.replace("\n", "\r\n")
+        encoding = encoding if encoding in ("utf-8", "utf-8-sig", "utf-16", "cp1252") else "utf-8"
+        try:
+            data = text.encode(encoding)
+        except UnicodeEncodeError:
+            encoding, data = "utf-8", text.encode("utf-8", "replace")  # neue Zeichen, die es in der alten Kodierung nicht gibt
+        self.need_space(len(data))
+        # Eine erlaubte Verknüpfung soll eine bleiben, deshalb das Ziel ersetzen.
+        real = Path(os.path.realpath(path))
+        temp = real.with_name(f"{TEMP_PREFIX}{os.urandom(6).hex()}")
+        with self.lock:
+            if stamp is not None and stamp != self._stamp(path):
+                raise UserError(f"„{path.name}“ wurde inzwischen woanders geändert.", "Du kannst sie überschreiben oder neu laden.", 409, "changed")
+            try:
+                with open(temp, "xb") as writer:
+                    writer.write(data)
+                    writer.flush()
+                    os.fsync(writer.fileno())
+                try:
+                    shutil.copymode(real, temp)
+                except OSError:
+                    pass  # der Tablet-Speicher kennt keine Rechte
+                os.replace(temp, real)
+            finally:
+                temp.unlink(missing_ok=True)
+        return {"stamp": self._stamp(path), "encoding": encoding}
+
+    def new_text(self, vparent: object, name: object) -> dict:
+        path = self.folder(vparent) / clean_name(name)
+        try:
+            with open(path, "x"):
+                pass
+        except FileExistsError:
+            raise self._exists(path.name) from None
+        return self.entry(path)
 
     # --- Ändern -----------------------------------------------------------
 

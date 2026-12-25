@@ -1,8 +1,8 @@
 # TabDesk
 
-Eine Desktop-Oberfläche für dein Android-Tablet: Dateien verwalten, Programme von GitHub installieren und bedienen, alles per Finger, S Pen, Maus oder Tastatur. Gebaut für das Samsung Galaxy Tab S10+ mit Termux und Debian, ohne Root.
+Eine Desktop-Oberfläche für dein Android-Tablet: Dateien verwalten, Programme aus Debian und von GitHub installieren und bedienen, alles per Finger, S Pen, Maus oder Tastatur. Gebaut für das Samsung Galaxy Tab S10+ mit Termux und Debian, ohne Root.
 
-Enthalten sind Desktop, Dateimanager, Programme von GitHub installieren und starten, Terminal, Downloads, die Übersicht der laufenden Programme und ein Linux-Desktop für Programme mit eigenem Fenster.
+Enthalten sind Desktop, Dateimanager, Texteditor, ein Programmkatalog, Programme von GitHub, Terminal, Downloads, Updates, eine Speicherübersicht, die Liste der laufenden Programme und ein Linux-Desktop mit Ton für Programme mit eigenem Fenster.
 
 ## Wichtig zur Sicherheit
 
@@ -77,15 +77,25 @@ Benutze immer denselben Browser. Die Anmeldung gilt nur für den Browser, den de
 
 Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auch in Samsungs „Eigene Dateien“. Gelöschtes kommt immer in den Papierkorb, endgültig gelöscht wird nur nach Nachfrage.
 
+**Texte bearbeiten.** Lange auf eine Textdatei tippen → **Bearbeiten**. Eine neue Datei legst du über das Menü **Mehr** (drei Punkte) → **Neue Textdatei** an. Der Editor öffnet Dateien bis 1 MB und fragt nach, bevor Änderungen verloren gehen.
+
+**Archive entpacken.** Lange tippen → **Entpacken**. Das geht mit ZIP, 7Z, RAR, TAR, GZ, BZ2 und XZ, auch mit Passwort. Bei mehrteiligen RAR-Archiven müssen alle Teile im selben Ordner liegen.
+
 ## Programme
 
-**Installieren.** Öffne das Projekt auf github.com, kopiere den Link aus der Adresszeile und füge ihn in TabDesk unter **Programme** ein. TabDesk lädt das Projekt und zeigt dir, woher es kommt, wie es gestartet wird und was installiert würde. Erst wenn du auf **Installieren** tippst, geht es los. Für die Prüfung lädt TabDesk nur ein paar kleine Dateien, auch bei riesigen Projekten. Läuft etwas nicht auf ARM64-Linux, steht das dort mit Grund.
+**Aus dem Katalog.** Öffne **Programme** und tippe einmal auf **Katalog laden**. Danach siehst du ausgesuchte Programme und kannst in der ganzen Paketsammlung von Debian suchen. Tippe ein Programm an, sieh dir an, was geladen wird, und tippe auf **Installieren**. Die Suche findet auch englische Wörter, denn nicht jede Beschreibung ist übersetzt.
+
+**Von GitHub.** Öffne das Projekt auf github.com, kopiere den Link aus der Adresszeile und füge ihn unter **Programme** in dasselbe Feld ein. TabDesk lädt das Projekt und zeigt dir, woher es kommt, wie es gestartet wird und was installiert würde. Erst wenn du auf **Installieren** tippst, geht es los. Für die Prüfung lädt TabDesk nur ein paar kleine Dateien, auch bei riesigen Projekten. Läuft etwas nicht auf ARM64-Linux, steht das dort mit Grund.
 
 **Starten.** Jedes Programm bekommt ein Symbol auf dem Schreibtisch. TabDesk versucht zu erkennen, welche Angaben es braucht, und baut daraus ein Formular: Dateien tippst du an, einen Pfad musst du nie schreiben. Deine Angaben werden pro Programm gespeichert. Passt das Formular nicht, ändere es unter **Anpassen**.
 
 **Fragt ein Programm im Terminal nach einer Datei,** tippe unter dem Terminal auf **Datei einfügen**, wähle die Datei und tippe auf **Senden**.
 
 **Bricht ein Programm ab,** erklärt TabDesk bekannte Fehler über der Ausgabe. Fehlt nur ein Paket, kannst du es dort mit einem Tipp nachinstallieren.
+
+**Updates.** Das Symbol **Updates** prüft alle Programme, Debian und TabDesk selbst, sobald du es öffnest. Aktualisiert wird nur, was du antippst. Macht ein Update Ärger, bringt **Vorige Version** den alten Stand zurück. Das geht für Programme von GitHub, nicht für Debian-Pakete.
+
+**Speicher.** Das Symbol **Speicher** zeigt, was wie viel Platz braucht, und was du gefahrlos löschen kannst.
 
 **Einstellungen und Zugangsschlüssel** erwarten viele Server als Umgebungsvariable, zum Beispiel `API_KEY`. Nennt das Projekt sie in einer Beispieldatei, stehen sie im Formular. Sonst legst du unter **Anpassen** ein Textfeld an und schreibst den Namen bei „Option“ groß hin. TabDesk speichert die Werte unverschlüsselt in seinem privaten Ordner.
 
@@ -127,6 +137,10 @@ Sie laufen im Linux-Desktop XFCE. Angezeigt wird er von der App **Termux:X11**. 
 
 Schließt du das Programm, landest du wieder in TabDesk. In den Fenstern zum Öffnen und Speichern stehen deine TabDesk-Ordner links in der Leiste. Ist alles zu klein oder zu groß, ändere es im Fenster **Linux-Desktop**.
 
+**Ton.** Im Fenster **Linux-Desktop** spielt **Testton abspielen** drei Töne. Steht dort **Ton einrichten**, tippe das zuerst an. Hörst du nichts, prüfe die Medienlautstärke und wähle dann **Andere Ausgabe**.
+
+**Bildschirm bleibt schwarz?** Geh zurück zu TabDesk, öffne das Fenster **Linux-Desktop** und tippe auf **Ich sehe nur Schwarz**. TabDesk prüft, ob Linux nichts zeichnet oder ob nur die App das Bild nicht zeigt, und schlägt den nächsten Schritt vor. Der Bericht dort hilft bei der Fehlersuche. Er enthält technische Angaben zum Tablet, aber keine deiner Dateien.
+
 Der Linux-Desktop läuft weiter, bis du ihn unter **Laufende Programme** stoppst oder TabDesk beendest.
 
 ## Wenn etwas nicht klappt
@@ -140,7 +154,8 @@ Der Linux-Desktop läuft weiter, bis du ihn unter **Laufende Programme** stoppst
 | „Bitte über den Startknopf öffnen“ | Genau das tun. Der Browser wurde gewechselt oder seine Daten wurden gelöscht. |
 | Installation bricht ab | Im Fenster steht der Grund. Es bleibt nichts Halbes zurück. |
 | Programm wird „von Android beendet“ | Schritt 2, „Untergeordnete Prozesse“, oder das Programm braucht zu viel RAM. |
-| Termux:X11 bleibt schwarz | Unter „Laufende Programme“ den Linux-Desktop stoppen und das Programm neu starten. |
+| Termux:X11 bleibt schwarz | Fenster „Linux-Desktop“ → „Ich sehe nur Schwarz“. |
+| Linux-Programm hat keinen Ton | Fenster „Linux-Desktop“ → „Testton abspielen“, dann „Andere Ausgabe“. |
 | Der Wechsel zu Termux:X11 klappt nicht | „Über anderen Apps einblenden“ für Termux erlauben. |
 | Unklar, was fehlt | TabDesk → Einstellungen → Systemcheck, oder `tabdesk check` in Termux. |
 
@@ -149,11 +164,11 @@ Befehle in Termux: `tabdesk` (starten), `tabdesk stop`, `restart`, `status`, `ch
 ## Bekannte Grenzen
 
 - Ob ein Programm wirklich läuft, zeigt erst der Versuch. Die Prüfung vorher erkennt nur bekannte Hindernisse.
-- Programme im Linux-Desktop haben keinen Ton und keine Grafikbeschleunigung.
+- Programme im Linux-Desktop haben keine Grafikbeschleunigung und kein Mikrofon.
+- Nicht jedes Programm aus dem Katalog ist auf dem Tablet getestet. Manche brauchen Rechte, die es ohne Root nicht gibt.
 - Browser und Electron-Programme laufen ohne ihre eigene Abschottung, die geht ohne Root nicht. Besuche damit keine fremden Webseiten, nimm dafür den Browser von Android.
 - Private GitHub-Projekte gehen nicht.
 - Protokolle: die letzten 20 pro Programm, höchstens 10 MB je Start.
-- 7Z- und RAR-Archive öffnet TabDesk nicht selbst, nur über „Mit Android-App öffnen“.
 - HEIC-Fotos und Videos haben kein Vorschaubild. Welche Videoformate laufen, entscheidet der Browser.
 - Läuft TabDesk nicht, könnte theoretisch eine bösartige App auf dem Tablet dessen lokale Adresse übernehmen. TabDesk prüft das beim Start und warnt dann.
 
@@ -167,6 +182,8 @@ tabdesk/analyze.py    Projekte untersuchen        tabdesk/forms.py     Formulare
 tabdesk/programs.py   Installieren, Starten       tabdesk/runner.py    Terminal, Ausgabe, Protokolle
 tabdesk/toolchains.py Node.js, Go, Rust laden     tabdesk/diagnose.py  Fehlermeldungen erklären
 tabdesk/desktop.py    XFCE und Termux:X11         tabdesk/x11session.py  X-Server und XFCE zusammen
+tabdesk/catalog.py    Programmkatalog             tabdesk/upkeep.py    Updates und Speicherübersicht
+tabdesk/x11probe.py   Prüft das Bild              tabdesk/archives.py  Entpacken
 tabdesk/procs.py      Prozesse, CPU und RAM       tabdesk/web.py       Downloads
 install.sh, scripts/  Einrichtung und Befehl      tests/               pytest und Bedienungstests
 ```

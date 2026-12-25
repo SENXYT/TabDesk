@@ -13,6 +13,7 @@ from flask import Flask, Response, jsonify, request, send_file, send_from_direct
 from werkzeug.exceptions import HTTPException
 
 from . import __version__, archives, config, procs, thumbs, web
+from .catalog import Catalog
 from .desktop import Desktop
 from .errors import NotFound, UserError, from_os_error
 from .files import FileStore
@@ -22,6 +23,7 @@ from .programs import Programs, describe, parse_repo
 from .runner import Runner
 from .security import Auth
 from .trash import Trash
+from .upkeep import Upkeep
 
 log = logging.getLogger("tabdesk")
 
@@ -62,8 +64,10 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     runner = Runner(state / "logs", port)
     desktop = Desktop(platform, state, runner, settings)
     programs = Programs(platform, state, store, runner, desktop)
+    catalog = Catalog(platform, state)
+    upkeep = Upkeep(programs, state, trash)
     app.extensions["tabdesk"] = {"auth": auth, "store": store, "trash": trash, "jobs": jobs, "settings": settings,
-                                 "runner": runner, "programs": programs, "desktop": desktop}
+                                 "runner": runner, "programs": programs, "desktop": desktop, "catalog": catalog, "upkeep": upkeep}
 
     def housekeeping() -> None:
         try:
@@ -202,6 +206,16 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     def text():
         return jsonify(store.read_text(request.args.get("path")))
 
+    @app.put("/api/text")
+    def text_save():
+        data = body()
+        return jsonify(store.write_text(data.get("path"), data.get("text"), data.get("stamp"), data.get("encoding"), data.get("eol")))
+
+    @app.post("/api/text")
+    def text_new():
+        data = body()
+        return jsonify(decorate(store.new_text(data.get("path"), data.get("name"))))
+
     @app.post("/api/mkdir")
     def mkdir():
         data = body()
@@ -234,10 +248,21 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
 
     @app.post("/api/extract")
     def extract():
-        path = store.resolve(body().get("path"))
+        data = body()
+        path, password = store.resolve(data.get("path")), data.get("password")
         if not path.is_file():
             raise UserError("Das ist keine Datei.")
-        return jsonify(jobs.start(f"„{path.name}“ entpacken", 0, lambda job: archives.extract(store, path, job.advance)).to_dict())
+        password = password if isinstance(password, str) and "\0" not in password else ""
+
+        def seven_zip() -> str:
+            if not platform.seven_zip():
+                platform.install_seven_zip()
+            tool = platform.seven_zip()
+            if not tool:
+                raise UserError("Für dieses Archiv fehlt das Programm 7-Zip.", "Prüfe die Internetverbindung und versuche es noch einmal. Hilft das nicht, tippe in Termux: pkg install 7zip", code="no_tool")
+            return tool
+
+        return jsonify(jobs.start(f"„{path.name}“ entpacken", 0, lambda job: archives.extract(store, path, job.advance, seven_zip, password, state)).to_dict())
 
     @app.post("/api/upload")
     def upload():
@@ -285,10 +310,58 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     def suitable():
         return jsonify(programs=programs.suitable(request.args.get("name", "")))
 
+    # --- Katalog, Updates, Speicher ----------------------------------------------
+
+    @app.get("/api/catalog")
+    def catalog_list():
+        text = request.args.get("q", "").strip()
+        here = {p["repo"]: p["id"] for p in programs.list() if p.get("debian")}
+        mark = lambda items: [{**p, "installed": here.get(p["package"])} for p in items]  # noqa: E731
+        return jsonify(age=catalog.age(), results=mark(catalog.search(text)) if text else [],
+                       groups=[] if text else [{**g, "programs": mark(g["programs"])} for g in catalog.groups()])
+
+    @app.post("/api/catalog/refresh")
+    def catalog_refresh():
+        def work(job):
+            programs.apt_update(job)
+            return catalog.build(job)
+
+        return jsonify(jobs.start("Programmkatalog laden", 0, work).to_dict())
+
+    @app.get("/api/updates")
+    def updates_last():
+        """Letztes Ergebnis, damit das Fenster nicht jedes Mal neu suchen muss."""
+        last = [j for j in jobs.list("updates") if j.state in ("running", "done")]
+        return jsonify(job=last[-1].to_dict() if last else None)
+
+    @app.post("/api/updates")
+    def updates_check():
+        running = [j for j in jobs.list("updates") if j.state == "running"]
+        return jsonify((running[0] if running else jobs.start("Nach Updates suchen", 0, upkeep.check, "updates")).to_dict())
+
+    @app.post("/api/updates/debian")
+    def updates_debian():
+        return jsonify(upkeep.upgrade_debian().summary())
+
+    @app.post("/api/programs/<pid>/back")
+    def program_back(pid: str):
+        return jsonify(show(programs.go_back(pid)))
+
+    @app.post("/api/storage")
+    def storage():
+        return jsonify(jobs.start("Speicher ausmessen", 0, upkeep.storage).to_dict())
+
+    @app.post("/api/storage/clean")
+    def storage_clean():
+        data = body()
+        return jsonify(jobs.start("Platz schaffen", 0, lambda job: upkeep.clean(data.get("what"), data.get("confirm"))).to_dict())
+
     @app.post("/api/programs/inspect")
     def inspect():
         """Lädt und untersucht ein Projekt. Installiert oder startet dabei nichts."""
         data = body()
+        if "debian" in data:
+            return jsonify(jobs.start(f"„{str(data['debian'])[:60]}“ wird geprüft", 0, lambda job: programs.inspect_debian(data["debian"], job)).to_dict())
         update = programs.get(data["update"]) if "update" in data else None
         name = update["name"] if update else "/".join(parse_repo(data.get("url"))[:2])
         return jsonify(jobs.start(f"„{name}“ wird geprüft", 0, lambda job: programs.inspect(data.get("url"), job, update)).to_dict())
@@ -350,6 +423,19 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     @app.post("/api/desktop/open")
     def desktop_open():
         return jsonify(desktop.open())
+
+    @app.post("/api/desktop/restart")
+    def desktop_restart():
+        return jsonify(desktop.restart())
+
+    @app.post("/api/desktop/report")
+    def desktop_report():
+        return jsonify(desktop.report())
+
+    @app.post("/api/desktop/sound")
+    def desktop_sound():
+        desktop.test_sound()
+        return jsonify(ok=True)
 
     @app.post("/api/runs/poll")
     def runs_poll():
