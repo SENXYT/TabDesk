@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tabdesk import pefile, windows, winrun
+from tabdesk import pefile, windows, winpatch, winrun
 from tabdesk.errors import UserError
 
 HELPERS = Path(__file__).resolve().parent.parent / "windows"
@@ -416,3 +416,105 @@ def test_gives_the_keyboard_back_from_the_wine_bar(platform):
         server.kill()
         server.wait()
     assert not keyboard.check(), "ohne X-Server passiert nichts"
+
+
+# --- Fehlende Funktionen nachrüsten ---------------------------------------------------------
+
+
+def dll(machine=0x14C):
+    """Kleine advapi32.dll mit Export-Tabelle, bei ARM64X mit einer zweiten für Intel-Programme."""
+    wide = machine != 0x14C
+    size, names = 240 if wide else 224, sorted(["RegCloseKey", "RegDeleteKeyExA", "RegDeleteKeyExW", "RegOpenKeyExA", "RegOpenKeyExW"])
+
+    def table(at):
+        n = len(names)
+        functions, listed, ordinals = at + 40, at + 40 + n * 4, at + 40 + n * 8
+        texts, where = b"", []
+        for name in ["advapi32.dll", *names]:
+            where.append(ordinals + n * 2 + len(texts))
+            texts += name.encode() + b"\0"
+        return (struct.pack("<10I", 0, 0, 0, where[0], 1, n, n, functions, listed, ordinals) + b"".join(struct.pack("<I", 0x1000 + i * 16) for i in range(n))
+                + b"".join(struct.pack("<I", w) for w in where[1:]) + b"".join(struct.pack("<H", i) for i in range(n)) + texts)
+
+    body = table(0x2000).ljust(0x202, b"\0") + (table(0x2202) if wide else b"")
+    optional = bytearray(size)
+    struct.pack_into("<H", optional, 0, 0x20B if wide else 0x10B)
+    struct.pack_into("<II", optional, 32, 0x1000, 0x200)
+    struct.pack_into("<II", optional, 112 if wide else 96, 0x2000, 0x200)
+    head = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<HHIIIHH", machine, 1, 0, 0, 0, size, 0x2002) + bytes(optional)
+    head += b".rdata\0\0" + struct.pack("<IIII", 0x600, 0x2000, 0x600, 0x400) + bytes(16)
+    return head.ljust(0x400, b"\0") + body.ljust(0x600, b"\0")
+
+
+def exports(data, table):
+    """{Name: Adresse} aus der Tabelle an dieser Stelle im Speicherbild."""
+    sections = [struct.unpack_from("<IIII", data, 64 + 24 + struct.unpack_from("<H", data, 84)[0] + i * 40 + 8) for i in range(struct.unpack_from("<H", data, 70)[0])]
+    at = lambda rva: next(raw + rva - start for _, start, size, raw in sections if start <= rva < start + size)  # noqa: E731
+    _, functions, count, f, n, o = struct.unpack_from("<6I", data, at(table) + 16)
+    names = [data[at(rva):data.index(b"\0", at(rva))].decode() for rva in struct.unpack_from(f"<{count}I", data, at(n))]
+    assert names == sorted(names) and count == functions, "Windows sucht darin mit Halbieren"
+    return {name: struct.unpack_from("<I", data, at(f) + i * 4)[0] for name, i in zip(names, struct.unpack_from(f"<{count}H", data, at(o)))}, at
+
+
+@pytest.mark.parametrize("machine,table", [(0x14C, 0x2000), (0xA64E, 0x2202)])
+def test_adds_missing_functions_to_wine(machine, table):
+    old = dll(machine)
+    new = winpatch.extend(old)
+    before, (found, at) = exports(old, table)[0], exports(new, table)
+    assert set(found) - set(before) == set(winpatch.WANTED) and all(found[n] == before[n] for n in before)
+    code = new[at(found["RegOpenKeyTransactedW"]):][:32]
+    jump = 20 if machine == 0x14C else 0  # davor liegen fünf Angaben auf dem Stapel
+    assert code[jump] == (0xE8 if jump else 0xE9)
+    assert found["RegOpenKeyTransactedW"] + jump + 5 + struct.unpack_from("<i", code, jump + 1)[0] == before["RegOpenKeyExW"]
+    if machine == 0x14C:
+        assert code[:20] == b"\xff\x74\x24\x14" * 5 and code[25:28] == b"\xc2\x1c\x00"
+    else:
+        assert exports(new, 0x2000)[0] == exports(old, 0x2000)[0], "ARM-Programme behalten ihre Tabelle"
+    assert winpatch.extend(new) is None, "nur einmal"
+
+
+def test_strange_files_stay_as_they_are(tmp_path):
+    for bad in (b"", b"MZ" + bytes(500), pe(), dll()[:700]):
+        with pytest.raises(winpatch.Unsuitable):
+            winpatch.extend(bad)
+    file = tmp_path / "lib/wine/i386-windows/advapi32.dll"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(dll())
+    assert winpatch.apply(tmp_path) == ["i386-windows"] and winpatch.apply(tmp_path) == []
+    winpatch.undo(tmp_path)
+    assert file.read_bytes() == dll() and [f.name for f in file.parent.iterdir()] == ["advapi32.dll"]
+
+
+def test_patch_is_taken_back_when_wine_fails_with_it(parts, wine):
+    file = wine / "lib/wine/i386-windows/advapi32.dll"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(dll())
+    parts["windows"]._patch()
+    assert file.read_bytes() != dll() and parts["windows"]._json(parts["windows"].memory)["patch"] == "neu"
+    parts["windows"]._judge_patch(False)
+    parts["windows"]._patch()
+    assert file.read_bytes() == dll(), "wird nicht noch einmal versucht"
+
+
+@pytest.mark.skipif(not __import__("shutil").which("Xvfb"), reason="Xvfb fehlt")
+def test_starts_alone_when_the_linux_desktop_lost_its_display(client, parts, wine, ready, root, platform, monkeypatch):
+    """So war es auf dem Tablet: XFCE galt als bereit, aber die Anzeige antwortete nicht mehr."""
+    from tabdesk.runner import Run, Step
+    monkeypatch.setattr(windows, "reachable", lambda path, patience: False)
+    linux = parts["runner"].start(Run("Linux-Desktop", "desktop", [Step("Start", ["sleep", "600"])]))
+    parts["desktop"].progress.write_text('{"ready": 5, "stage": "ready"}')
+    (root / "a.exe").write_bytes(pe())
+    run = client.post("/api/windows/start", id="/a.exe").json
+    assert wait(client, run)["state"] == "done", text_of(parts, run)
+    assert linux.done.is_set() and "TabDesk beendet den Linux-Desktop" in bytes(linux.data).decode()
+    report = client.post("/api/windows/report").json["text"]
+    assert "--- Linux-Desktop: Linux-Desktop, stopped" in report
+
+
+def test_desktop_ends_when_its_socket_is_gone(tmp_path):
+    from tabdesk.x11session import Session
+    session = Session({"socket": str(tmp_path / "X7"), "attempts": [], "state": str(tmp_path / "s")})
+    (tmp_path / "X7").touch()
+    assert not any(session.gone() for _ in range(9))
+    (tmp_path / "X7").unlink()
+    assert [session.gone() for _ in range(5)] == [False] * 4 + [True]

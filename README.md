@@ -211,6 +211,7 @@ tabdesk/procs.py      Prozesse, CPU und RAM       tabdesk/web.py       Downloads
 tabdesk/sound.py      Ton über PulseAudio         tabdesk/guestcheck.py  Sucht, was beim Start hängt
 tabdesk/windows.py    Windows-Programme mit Wine  tabdesk/winsession.py  X-Server und Windows-Schreibtisch
 tabdesk/pefile.py     Liest .exe und .lnk         windows/             kleine Hilfsprogramme samt Quelltext
+tabdesk/winpatch.py   Rüstet Funktionen in Wine nach
 install.sh, scripts/  Einrichtung und Befehl      tests/               pytest und Bedienungstests
 ```
 

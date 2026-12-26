@@ -27,6 +27,16 @@ BOOT = 240  # der erste Start nach einem Update von Wine kopiert viel
 SHOW = 40  # so lange darf der Schreibtisch brauchen
 
 
+def reachable(path: str, patience: float = 10) -> bool:
+    """Antwortet die Anzeige? Ist das Tablet beschäftigt, dauert das schon einmal länger."""
+    until = time.monotonic() + patience
+    while not answers(path):
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.3)
+    return True
+
+
 class Windows(Session):
     def __init__(self, order: dict):
         super().__init__({**order, "attempts": []})
@@ -71,7 +81,7 @@ class Windows(Session):
         if order["server"]:
             if not (server := self.serve()):
                 return 1
-        elif not answers(order["socket"]):
+        elif not reachable(order["socket"]):
             print("Der Linux-Desktop antwortet nicht.", flush=True)
             return 1
         keeper = self.start(order["wineserver"])
@@ -81,7 +91,7 @@ class Windows(Session):
             return 1
         self.say("Windows ist bereit.", stage="ready", ready=round(time.monotonic() - self.begin, 1))
         done, keyboard = None, x11probe.Keyboard(order["socket"])
-        while keeper.poll() is None and (server.poll() is None if server else answers(order["socket"])):
+        while keeper.poll() is None and (server.poll() is None if server else reachable(order["socket"], 5)):
             try:
                 with open(order["wanted"], encoding="utf-8") as handle:
                     wanted = json.load(handle)
@@ -96,6 +106,8 @@ class Windows(Session):
                 keyboard.check()
             self.nap()
             self.look_for_sign()
+            if self.gone():
+                return 1
         print("Wine hat sich beendet." if keeper.poll() is not None else "Die Anzeige hat sich beendet.", flush=True)
         return 1
 

@@ -92,6 +92,7 @@ class Session:
         self.state = {"stage": "server", "attempt": "", "number": 0, "of": len(order["attempts"]), "ready": None, "frozen": 0}
         self.children: list[subprocess.Popen] = []
         self.woke = time.monotonic()
+        self.missing = 0
 
     def say(self, text: str, **state) -> None:
         print(f"[{time.monotonic() - self.begin:5.1f} s] {text}", flush=True)
@@ -178,6 +179,10 @@ class Session:
     def serve(self) -> subprocess.Popen | None:
         """Startet den X-Server und wartet, bis er antwortet."""
         order, path = self.order, self.order["socket"]
+        # Der vorige Desktop braucht zum Beenden manchmal länger. Seine Anzeige darf nicht erst nach unserem Start aufräumen.
+        until = time.monotonic() + order.get("patience", 15)
+        while answers(path) and time.monotonic() < until:
+            time.sleep(0.3)
         if answers(path):
             print("Es läuft schon ein X-Server mit dieser Nummer.", flush=True)
             return None
@@ -197,6 +202,13 @@ class Session:
             time.sleep(0.2)
         self.say("Die Anzeige antwortet.")
         return server
+
+    def gone(self) -> bool:
+        """Ist die Anzeige unerreichbar, obwohl ihr Programm noch läuft? Dann startet auch kein Fenster mehr."""
+        self.missing = 0 if os.path.exists(self.order["socket"]) else self.missing + 1
+        if self.missing == 5:
+            self.say("Die Verbindungsdatei der Anzeige ist verschwunden. Der Desktop beendet sich, damit er neu starten kann.")
+        return self.missing >= 5
 
     def run(self) -> int:
         order = self.order
@@ -229,6 +241,8 @@ class Session:
                 graphics = None
             self.nap()
             self.look_for_sign()
+            if self.gone():
+                return 1
         return next(c.returncode for c in (session, server) if c.returncode is not None)
 
     def check(self) -> None:

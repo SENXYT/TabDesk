@@ -19,13 +19,14 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import __version__, pefile, x11probe
+from . import __version__, pefile, winpatch, x11probe
 from .config import write_private
 from .desktop import Desktop
 from .errors import NotFound, UserError
 from .files import FileStore
 from .platforms import Platform
 from .runner import CommandFailed, Run, Runner, Step, Stopped, strip_ansi
+from .winsession import reachable
 
 log = logging.getLogger("tabdesk")
 
@@ -244,11 +245,15 @@ class Windows:
         say("Prüfsumme stimmt.")
 
     def _create(self, run: Run) -> None:
+        self._patch()
         self.prefix.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._remember(language=self.platform.wine_language(HELPERS / "sprache.so"))
         # Ohne diese Sperre fragt Wine mitten im Einrichten nach .NET und nach einem Browser-Baustein.
         code = self._execute(run, self._call("-i" if not (self.prefix / "system.reg").exists() else "-u", tool="wineboot", env={"WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree,mshtml="}))
         self._flush()
+        if code and self._json(self.memory).get("patch") == "neu":
+            self._judge_patch(False)
+            return self._create(run)
         if code or not (self.prefix / "drive_c/windows/system32").is_dir():
             raise CommandFailed(code or 1)
         settings = self.prefix / "tabdesk.reg"
@@ -257,6 +262,23 @@ class Windows:
             raise CommandFailed(1)
         self.link_folders()
         self.runner.write(run, "Windows ist eingerichtet. Laufwerk T: ist dein TabDesk-Ordner.\r\n".encode())
+
+    def _patch(self) -> None:
+        """Rüstet fehlende Windows-Funktionen nach. Startet Wine damit nicht, nimmt TabDesk es zurück und lässt es bleiben."""
+        if self._json(self.memory).get("patch") == "aus":
+            return
+        try:
+            if winpatch.apply(self.platform.wine_home()):
+                self._remember(patch="neu")
+        except (OSError, winpatch.Unsuitable) as error:
+            log.warning("Wine lässt sich nicht nachrüsten: %s", error)
+            self._remember(patch=f"nicht möglich: {error}")
+
+    def _judge_patch(self, works: bool) -> None:
+        if self._json(self.memory).get("patch") == "neu":
+            if not works:
+                winpatch.undo(self.platform.wine_home())
+            self._remember(patch="an" if works else "aus")
 
     def _flush(self) -> None:
         """Wartet, bis der Wine-Dienst alles gespeichert hat."""
@@ -321,6 +343,10 @@ class Windows:
             found[key] = "TabDesk-Test" in text and re.search(r"TabDesk-Test .*Bit ok", text) is not None
             self.runner.write(run, f"{title}: {'geht' if found[key] else 'geht nicht'}\r\n".encode())
             self._remember(tests=found)
+        if not any(found.values()) and self._json(self.memory).get("patch") == "neu":
+            self._judge_patch(False)
+            return self._test(run)
+        self._judge_patch(True)
         if not any(found.values()):
             self.runner.write(run, "\r\nKein Windows-Programm läuft. Tippe im Fenster „Windows-Programme“ auf „Bericht ansehen“ und schicke ihn weiter.\r\n".encode())
             raise CommandFailed(1)
@@ -341,6 +367,8 @@ class Windows:
         shutil.rmtree(self.prefix, ignore_errors=True)
         for file in (self.memory, self.progress, self.wanted, self.visible, self.sign):
             file.unlink(missing_ok=True)
+        if home := self.platform.wine_home():
+            winpatch.undo(home)
         if self.platform.wine_home() and (command := self.platform.wine_remove()):
             run = self.runner.start(Run("Hangover entfernen", "install", [Step("Entfernen", command)], program=SETUP))
             run.done.wait(300)
@@ -496,6 +524,7 @@ class Windows:
 
     def make_room(self) -> None:
         """Der Linux-Desktop will die Anzeige haben."""
+        self._settle("winhost")
         if not self.host():
             return
         if self.running():
@@ -505,6 +534,13 @@ class Windows:
     def _stop_host(self) -> None:
         if host := self.host():
             self.runner.stop(host.id, wait=True)
+        self._settle("winhost")
+
+    def _settle(self, *kinds: str) -> None:
+        """Wartet, bis ein Desktop, der sich gerade beendet, wirklich weg ist. Beide benutzen dieselbe Anzeige."""
+        for run in self.runner.active():
+            if run.kind in kinds and run.stopping:
+                run.done.wait(20)
 
     def stop(self) -> None:
         """Beendet Windows mit allen Programmen."""
@@ -519,9 +555,18 @@ class Windows:
         host = self.host()
         if host:
             return host
+        self._settle("winhost", "desktop")
         linux = self.desktop.session()
         if linux and not self.desktop.status()["ready"]:
             raise UserError("Der Linux-Desktop startet gerade.", "Warte, bis er fertig ist, oder beende ihn. Windows braucht ihn nicht.", 409, "busy")
+        if linux and not reachable(str(self.platform.x11_socket()), 8):
+            # Darin ist nichts mehr zu retten: Ohne Anzeige sieht und bedient man auch seine Programme nicht.
+            log.warning("Die Anzeige des Linux-Desktops antwortet nicht, Windows startet eine eigene")
+            self.runner.write(linux, "\r\nDie Anzeige antwortet nicht mehr. TabDesk beendet den Linux-Desktop und startet Windows allein.\r\n".encode())
+            self.runner.stop(linux.id, wait=True)
+            self._settle("desktop")
+            linux = None
+        self._patch()
         self.link_folders()
         for file in (self.progress, self.wanted, self.visible):
             file.unlink(missing_ok=True)
@@ -563,7 +608,14 @@ class Windows:
             raise UserError("Windows wird gerade eingerichtet.", "Warte, bis das fertig ist.", 409, "running")
         with self.lock:
             host = self._launch()
-        self._wait(run, host, 300, lambda: self._json(self.progress).get("stage") == "ready")
+        try:
+            self._wait(run, host, 300, lambda: self._json(self.progress).get("stage") == "ready")
+        except UserError:
+            if self._json(self.progress).get("stage") == "wine":  # die Anzeige lief, Wine nicht
+                self._stop_host()
+                self._judge_patch(False)
+            raise
+        self._judge_patch(True)
         if not gui:
             return
         self.show(run)
@@ -638,10 +690,11 @@ class Windows:
         host, last = next((r for r in reversed(runs) if r.kind == "winhost"), None), next((r for r in reversed(runs) if r.kind == "windows"), None)
         setup = next((r for r in reversed(runs) if r.program == SETUP), None)
         now, state = x11probe.look(str(self.platform.x11_socket())), self._json(self.progress)
-        lines = [f"TabDesk {__version__}, {self.platform.name}, {self.platform.arch()}", "Windows-Programme", f"Eingerichtet: {'ja' if self.ready() else 'nein'}, .NET: {self._json(self.memory).get('net')}, ohne 3D: {bool(self._json(self.memory).get('plain'))}",
+        lines = [f"TabDesk {__version__}, {self.platform.name}, {self.platform.arch()}", "Windows-Programme", f"Eingerichtet: {'ja' if self.ready() else 'nein'}, .NET: {self._json(self.memory).get('net')}, ohne 3D: {bool(self._json(self.memory).get('plain'))}, nachgerüstet: {self._json(self.memory).get('patch', 'nein')}",
                  "Selbsttest: " + (", ".join(f"{t['title']}: {'geht' if t['ok'] else 'geht nicht'}" for t in self._tests()) or "nicht gelaufen"), f"Prozessor-Angaben für den Übersetzer: {self._processor()}",
                  f"X-Server: {json.dumps(now)}", f"Stand: {json.dumps(state)}", *self.platform.x11_facts(), self.desktop.sound.report()]
-        for title, run, count in (("Einrichten", setup, 40), ("Windows", host, 40), ("Letztes Programm", last, 60)):
+        linux = next((r for r in reversed(runs) if r.kind == "desktop"), None)
+        for title, run, count in (("Einrichten", setup, 25), ("Linux-Desktop", linux, 25), ("Windows", host, 40), ("Letztes Programm", last, 60)):
             if run:
                 lines += [f"--- {title}: {run.title}, {run.state}, Code {run.code}, Startart {run.extra.get('way', '-')}", *plain(run.data[-12000:]).splitlines()[-count:]]
         problem = last and last.state == "error" and last.extra.get("advice")
