@@ -18,7 +18,7 @@ export const nameOf = (path) => path.slice(path.lastIndexOf('/') + 1) || 'TabDes
 
 const KINDS = {
   folder: 'Ordner', image: 'Bild', video: 'Video', audio: 'Audio', pdf: 'PDF-Dokument', archive: 'Archiv',
-  document: 'Dokument', code: 'Quelltext', text: 'Text', file: 'Datei',
+  document: 'Dokument', code: 'Quelltext', text: 'Text', file: 'Datei', windows: 'Windows-Programm',
 };
 export const kind = (k) => KINDS[k] || 'Datei';
 export const number = (n) => numbers.format(n);

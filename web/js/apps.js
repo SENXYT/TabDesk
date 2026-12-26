@@ -11,6 +11,7 @@ import { live, mayQuit, openRuns, openTerminal } from './runs.js';
 import { openProgram, openStore, programs, suitable } from './programs.js';
 import { connectDownloads, openDownloads } from './downloads.js';
 import { connectDesktop, openDesktop } from './desktop.js';
+import { openWindows, runWindowsFile } from './windows.js';
 import { canEdit, newText, openEditor } from './editor.js';
 import { connectCare, openStorage, openUpdates } from './care.js';
 
@@ -62,12 +63,14 @@ function previewDialog(entry) {
 
 function openFile(entry, siblings, inDialog = false) {
   if (inDialog) return previewDialog(entry);
+  if (entry.kind === 'windows') return runWindowsFile(entry.path);
   return openViewer(entry, siblings);
 }
 
 async function openWith(entry, siblings) {
   const options = [];
   if (canView(entry)) options.push({ value: 'view', label: 'TabDesk-Vorschau', text: 'Öffnet die Datei in einem Fenster.' });
+  if (entry.kind === 'windows') options.push({ value: 'windows', label: 'Als Windows-Programm starten', text: 'Mit Wine und einem Übersetzer.' });
   if (canEdit(entry)) options.push({ value: 'edit', label: 'TabDesk-Texteditor', text: 'Text ändern und speichern.' });
   if (state.info.can_open_external) options.push({ value: 'android', label: 'Android-App', text: 'Android zeigt alle passenden Apps.' });
   try { options.push(...await suitable(entry)); } catch (error) { if (error.code === 'offline') return; }
@@ -77,6 +80,7 @@ async function openWith(entry, siblings) {
     options,
   });
   if (choice === 'view') openViewer(entry, siblings);
+  if (choice === 'windows') runWindowsFile(entry.path);
   if (choice === 'edit') openEditor(entry.path);
   if (choice === 'android') external(entry);
   if (choice?.id) openProgram(choice.id, { field: choice.field, command: choice.command, paths: [entry.path] });
@@ -158,6 +162,7 @@ function openHelp() {
       topic('Programme installieren', 'Suche unter „Programme“ im Katalog von Debian und tippe ein Programm an. Hast du ein Projekt auf GitHub gefunden, kopiere im Browser den Link und füge ihn in dasselbe Feld ein. TabDesk zeigt dir vorher, was installiert wird und ob es auf deinem Tablet läuft.', 'Braucht ein Programm eine Datei, tippst du sie einfach an. Passt das Formular nicht, änderst du es unter „Anpassen“.'),
       topic('Programm fragt im Terminal nach einer Datei?', 'Tippe unter dem Terminal auf „Datei einfügen“, wähle die Datei und tippe auf „Senden“.'),
       topic('Programme mit eigenem Fenster', 'Sie öffnen sich im Linux-Desktop in der App Termux:X11. TabDesk wechselt beim Starten von selbst dorthin. Schließt du das Programm, bist du wieder hier.', 'Unten links steht dort „Zurück zu TabDesk“. Die Zurück-Geste zeigt die Tastatur, Tippen mit zwei Fingern ist ein Rechtsklick.'),
+      topic('Windows-Programme (.exe)', 'Richte sie einmal im Fenster „Windows-Programme“ ein. Danach tippst du eine .exe- oder .msi-Datei einfach an. Nicht jedes Programm läuft: Was gute Chancen hat, steht in diesem Fenster.', 'Läuft ein Programm nicht, probiere dort eine andere Startart.'),
       topic('Linux-Desktop bleibt schwarz oder startet nicht?', 'Öffne in TabDesk das Fenster „Linux-Desktop“ und tippe auf „Bericht ansehen“. TabDesk prüft dann, woran es liegt.'),
       topic('Update hat etwas kaputt gemacht?', 'Unter „Updates“ und beim Programm selbst bringt „Vorige Version“ den alten Stand zurück. Das geht für Programme von GitHub.'),
       topic('Fenster', 'Ziehe ein Fenster an den linken oder rechten Rand für eine Bildschirmhälfte, nach oben für die volle Größe.'),
@@ -178,6 +183,7 @@ const BUILT_IN = [
   { id: 'terminal', name: 'Terminal', words: 'konsole befehl bash debian linux', pinned: true, open: openTerminal },
   { id: 'runs', name: 'Laufende Programme', words: 'taskmanager prozesse cpu ram stoppen', pinned: true, open: openRuns },
   { id: 'desktop', name: 'Linux-Desktop', words: 'xfce termux x11 fenster ton schwarz', open: () => openDesktop() },
+  { id: 'windows', name: 'Windows-Programme', words: 'exe msi wine hangover windows setup', open: () => openWindows() },
   { id: 'editor', name: 'Texteditor', words: 'text notiz schreiben bearbeiten editor', open: startEditor },
   { id: 'updates', name: 'Updates', words: 'aktualisieren neue version vorige zurück', open: openUpdates },
   { id: 'storage', name: 'Speicher', words: 'platz speicherplatz aufräumen voll', open: openStorage },
@@ -193,7 +199,7 @@ export const apps = () => [...BUILT_IN, ...programs().map((p) => ({
 }))];
 
 /** Öffnet einen Treffer aus der Suche: Ordner im Dateimanager, Dateien in der Vorschau. */
-export const openEntry = (entry) => (entry.dir ? openFiles(entry.path) : openViewer(entry, [entry]));
+export const openEntry = (entry) => (entry.dir ? openFiles(entry.path) : openFile(entry, [entry]));
 
 live.addEventListener('show-files', (e) => openFiles(e.detail));
 connectDesktop({ saveSettings });

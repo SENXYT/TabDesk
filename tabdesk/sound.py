@@ -1,4 +1,4 @@
-"""Ton für Linux-Programme: PulseAudio in Termux, von Debian aus über eine Datei erreichbar.
+"""Ton: PulseAudio in Termux, von Debian aus über eine Datei erreichbar.
 
 Läuft unabhängig vom Linux-Desktop. So lässt sich der Ton auch prüfen, wenn der Desktop nicht startet.
 """
@@ -64,7 +64,7 @@ class Sound:
         self.stop()
         socket = self.platform.sound_socket()
         socket.unlink(missing_ok=True)
-        run = self.runner.start(Run("Ton für Linux-Programme", "sound", [Step("Start", command)]))
+        run = self.runner.start(Run("Ton", "sound", [Step("Start", command)]))
         until = time.monotonic() + START
         while not run.done.is_set() and time.monotonic() < until:
             if answers(str(socket)):
@@ -83,9 +83,9 @@ class Sound:
     def _order(self, first: int, count: int) -> list[int]:
         return [(first + i) % count for i in range(count)]
 
-    def ensure(self, needed: Callable[[], bool]) -> None:
+    def ensure(self, needed: Callable[[], bool], debian: bool = True) -> None:
         """Startet den Ton, solange ihn jemand braucht. Klappt es nicht, läuft alles andere trotzdem."""
-        if not self.wanted():
+        if not (self.wanted() if debian else self.settings.load()["sound"] != "aus" and self.platform.has_sound_server()):
             return
         with self.lock:
             if self.running() or not needed():

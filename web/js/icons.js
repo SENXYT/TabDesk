@@ -22,6 +22,7 @@ const LINE = {
   moon: '<path d="M19.500 14.500A8 8 0 019.500 4.500a8 8 0 1010 10z"/>', check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>', plus: '<path d="M12 5v14M5 12h14"/>', minus: '<path d="M5 12h14"/>',
   move: '<path d="M3.500 17.500v-11A1.500 1.500 0 015 5h4l2 2.500h8A1.500 1.500 0 0120.500 9v8.500A1.500 1.500 0 0119 19H5a1.500 1.500 0 01-1.500-1.500zM8.500 13.200h6.500M12.700 10.700l2.500 2.500-2.500 2.500"/>',
   files: '<path d="M3.500 18V7A2 2 0 015.500 5H9l2.200 2.500h7.300a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2zM3.500 11h17"/>',
+  windows: '<path d="M4 6.500l6.800-1v5.800H4zM13 5.200l7-1.100v7.200h-7zM4 13.500h6.800v5.800l-6.800-1zM13 13.500h7v7.200l-7-1.100z"/>',
   desktop: '<rect x="3.500" y="5" width="17" height="11.500" rx="2"/><path d="M9 20h6M12 16.500V20"/>',
   store: '<path d="M12 3.800l7.300 4.100v8.200L12 20.200l-7.300-4.100V7.900zM4.700 7.900L12 12l7.300-4.100M12 12v8.200"/>', terminal: '<path d="M5.500 7.500l4.500 4.500-4.500 4.500M12.500 17h6"/>',
   runs: '<path d="M3.500 12.500h4L10 6l4 12 2.500-5.500h4"/>', play: '<path d="M8 5.500v13l10.500-6.500z"/>', stop: '<rect x="6.500" y="6.500" width="11" height="11" rx="2" fill="currentColor"/>',
@@ -36,13 +37,13 @@ const LINE = {
 let count = 0;
 const KIND_COLOR = {
   image: ['#5fd6a0', '#1c9a72'], video: ['#b48bff', '#6d43d8'], audio: ['#ff8cc0', '#d13c86'], pdf: ['#ff8a75', '#dd3b3b'], archive: ['#ffc66b', '#dd8420'],
-  document: ['#74b4ff', '#2e6be0'], code: ['#7d8ca6', '#3f4d66'], text: ['#a3afc0', '#66748a'], file: ['#b3bdca', '#7b8798'],
+  document: ['#74b4ff', '#2e6be0'], code: ['#7d8ca6', '#3f4d66'], text: ['#a3afc0', '#66748a'], file: ['#b3bdca', '#7b8798'], windows: ['#5cc3f5', '#1c6fd1'],
 };
 const KIND_GLYPH = {
   image: '<path d="M11 34l8-9 6 6 4-4 8 9"/><circle cx="31" cy="21" r="2.500"/>', video: '<path d="M19 20l12 7.500L19 35z" fill="#fff"/>',
   audio: '<path d="M20 35V20l11-2.500V32"/><circle cx="17.500" cy="35" r="2.500" fill="#fff"/><circle cx="28.500" cy="32" r="2.500" fill="#fff"/>', pdf: '<path d="M15 36c5-4 9-12 8-18-3 5 3 13 10 13-6-1.500-13 0-18 5z"/>',
   archive: '<path d="M24 8v5M24 17v4M24 25v4"/><rect x="20.500" y="31" width="7" height="6" rx="1.500"/>', document: '<path d="M15 20h18M15 26h18M15 32h11"/>',
-  code: '<path d="M19 21l-6 6 6 6M29 21l6 6-6 6"/>', text: '<path d="M15 20h18M15 26h18M15 32h11"/>', file: '',
+  code: '<path d="M19 21l-6 6 6 6M29 21l6 6-6 6"/>', text: '<path d="M15 20h18M15 26h18M15 32h11"/>', file: '', windows: '<path d="M14 20.500l8-1.200v7h-8zM25 19l9-1.400v8.700h-9zM14 29h8v7l-8-1.200zM25 29h9v8.700L25 36.300z" fill="#fff" stroke="none"/>',
 };
 
 function svg(box, inner, className) {
@@ -68,6 +69,7 @@ export function fileIcon(kind, name = '') {
 const APPS = {
   editor: ['#ffd166', '#e08a1e', 'rename'], updates: ['#7ddc8a', '#1f9d55', 'refresh'], storage: ['#8fa8ff', '#4a56d8', 'disk'],
   files: ['#5bb8ff', '#2566e8', 'files'], trash: ['#98a4b5', '#5a6678', 'trash'], settings: ['#8d9bb5', '#46526b', 'settings'], help: ['#5ad6c0', '#0f8f95', 'help'],
+  windows: ['#5cc3f5', '#1c6fd1', 'windows'],
   viewer: ['#c08cff', '#7440dd', 'Bilder'], store: ['#ffb35c', '#f0562f', 'store'], terminal: ['#4a5468', '#171c28', 'terminal'], desktop: ['#5ec8f2', '#3b4fd0', 'desktop'], runs: ['#6fe08f', '#138a5c', 'runs'], downloads: ['#ff8fb0', '#d43a78', 'Downloads'],
 };
 const tile = (light, dark, inner) => {

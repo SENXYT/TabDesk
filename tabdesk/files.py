@@ -29,6 +29,7 @@ KINDS = {
     "document": "doc docx odt rtf xls xlsx ods ppt pptx odp epub",
     "code": "py js ts html htm css json xml yml yaml sh c h cpp rs go java toml ini cfg sql",
     "text": "txt md log csv tsv srt",
+    "windows": "exe msi bat cmd",
 }
 _KIND_BY_EXT = {ext: kind for kind, exts in KINDS.items() for ext in exts.split()}
 

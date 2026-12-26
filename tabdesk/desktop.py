@@ -41,6 +41,9 @@ LIBRARIES = [
 APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "LC_ALL": "C.UTF-8"}
 # Vergrößerung in Prozent. Das Tab S10+ hat sehr feine Pixel, ohne sie wäre alles winzig.
 SCALES = {"klein": 150, "normal": 180, "gross": 210}
+# GTK lädt sonst bei jedem Programmstart den ganzen 3D-Treiber, nur um eine Farbtiefe nachzusehen. Auf dem Tab S10+
+# blieb dabei jedes GTK-Programm für immer stehen. Ohne Grafikchip bringt 3D hier ohnehin nichts.
+NO_3D = {"GDK_GL": "disable", "GDK_DISABLE": "gl,vulkan", "GSK_RENDERER": "cairo", "LIBGL_ALWAYS_SOFTWARE": "1", "LIBGL_DRI3_DISABLE": "1"}
 CONFIG = "tabdesk-desktop"
 SETUP = "linux.desktop"  # mit Punkt, damit kein Programm von GitHub so heißen kann
 
@@ -102,6 +105,9 @@ class Desktop:
         mode = self._marks().get("mode")
         platform.x11_mode = mode if mode in MODES else "normal"
         self.lock = threading.Lock()
+        # Von windows.py gesetzt: Windows und XFCE können sich nur eine Anzeige teilen, wenn XFCE sie gestartet hat.
+        self.make_room = lambda: None
+        self.also_sound = lambda: False
 
     # --- Zustand ---------------------------------------------------------------
 
@@ -224,6 +230,7 @@ class Desktop:
         if run:
             return run
         self.require()
+        self.make_room()
         self.configure()
         config = f"{self.platform.guest_home}/.config/{CONFIG}"
         env = {procs.MARK: "{run}", **self._look(), **self.sound.env(), "XDG_CONFIG_HOME": config, "XDG_CURRENT_DESKTOP": "XFCE", "XDG_RUNTIME_DIR": "/tmp/tabdesk-desktop"}
@@ -236,9 +243,10 @@ class Desktop:
         order = {"socket": str(self.platform.x11_socket()), "limit": 25, "sign": str(self.platform.debian_home() / ".config" / CONFIG / "zurueck"), "state": str(self.progress),
                  "server": self.platform.x11_server(self._wanted() == "schnell"), "back": self.platform.x11_hide(),
                  "attempts": [{"key": mode, "argv": guest(["sh", "-c", FULL if mode == "normal" else SIMPLE], mode)} for mode in modes],
-                 "check": guest(["dbus-run-session", "--", "python3", "-c", CHECK.read_text("utf-8")], "normal")}
+                 "check": guest(["dbus-run-session", "--", "python3", "-c", CHECK.read_text("utf-8")], "normal"),
+                 "graphics": guest(["python3", "-c", CHECK.read_text("utf-8"), "3d"], self.platform.x11_mode)}
         self.progress.unlink(missing_ok=True)
-        run = Run("Linux-Desktop", "desktop", [Step("Start", lambda run: self._session(run, order))], on_end=lambda run: self.sound.stop())
+        run = Run("Linux-Desktop", "desktop", [Step("Start", lambda run: self._session(run, order))], on_end=lambda run: None if self.also_sound() else self.sound.stop())
         run.extra["setup"] = self._wanted()
         run = self.runner.start(run)
         self._start_sound()
@@ -344,11 +352,11 @@ class Desktop:
         # Zahlen bleiben mit Punkt: Manche Programme lesen „0,5“ sonst falsch.
         german = self.platform.debian_home() is not None and self.platform.debian_german()
         language = {"LANG": "de_DE.UTF-8", "LC_NUMERIC": "C.UTF-8"} if german else {"LANG": "C.UTF-8"}
-        return {**language, **self.platform.x11_env(), "GSETTINGS_BACKEND": "keyfile", "NO_AT_BRIDGE": "1"}
+        return {**language, **self.platform.x11_env(), "GSETTINGS_BACKEND": "keyfile", "NO_AT_BRIDGE": "1", **NO_3D}
 
     def program_env(self) -> dict[str, str]:
         """Umgebung für ein Programm, das in den Desktop hinein öffnet."""
-        return {**self._look(), **self.sound.env(), "GDK_BACKEND": "x11", "QT_QPA_PLATFORM": "xcb", "SDL_VIDEODRIVER": "x11", "LIBGL_ALWAYS_SOFTWARE": "1",
+        return {**self._look(), **self.sound.env(), "GDK_BACKEND": "x11", "QT_QPA_PLATFORM": "xcb", "SDL_VIDEODRIVER": "x11",
                 "ELECTRON_DISABLE_SANDBOX": "1", "QTWEBENGINE_DISABLE_SANDBOX": "1", "XDG_CURRENT_DESKTOP": "XFCE", "_JAVA_AWT_WM_NONREPARENTING": "0"}
 
     def back(self, ended: Run) -> None:

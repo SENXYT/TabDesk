@@ -6,7 +6,7 @@ import { button, dialog, guard, h } from './ui.js';
 import { Win, windows } from './wm.js';
 import { filesChanged } from './files.js';
 
-export const canEdit = (e) => ['text', 'code'].includes(e.kind);
+export const canEdit = (e) => ['text', 'code'].includes(e.kind) || /\.(bat|cmd)$/i.test(e.name);
 const unsaved = new Set();
 addEventListener('beforeunload', (e) => { if (unsaved.size) e.preventDefault(); });
 

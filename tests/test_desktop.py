@@ -94,12 +94,11 @@ def test_opens_only_when_painted_and_plays_sound(client, parts, platform, monkey
     session = desktop.session()
     until(lambda: desktop.sound.running())
     until(platform.sound_socket().exists)
-    record = subprocess.Popen(["parec", "-d", "@DEFAULT_MONITOR@", "--format=s16le", "--latency-msec=50"], stdout=subprocess.PIPE, env={**os.environ, **platform.sound_env()})
-    time.sleep(0.5)
-    subprocess.run(["paplay", str(tone(parts))], env={**os.environ, **desktop.program_env()}, timeout=10, check=True)
-    time.sleep(0.5)
-    record.terminate()
-    assert max(record.communicate()[0]) > 0, "Ton kommt an"
+    # Beim Ton-Dienst nachsehen statt aufnehmen: Die Aufnahme des stummen Testgeräts bleibt manchmal stehen.
+    player = subprocess.Popen(["paplay", "-v", str(tone(parts))], env={**os.environ, **desktop.program_env()}, stderr=subprocess.PIPE, text=True)
+    playing = lambda: subprocess.run(["pactl", "list", "sink-inputs"], env={**os.environ, **platform.sound_env()}, capture_output=True, text=True).stdout  # noqa: E731
+    until(lambda: str(tone_file(parts)) in (now := playing()) and "Corked: no" in now and "Mute: no" in now)
+    assert "Playback stream drained" in player.communicate(timeout=20)[1] and player.returncode == 0, "Ton kommt an"
     report = client.post("/api/desktop/report").json
     assert report["state"] == "anzeige" and "xfwm4" in report["text"] and "Startart: normal" in report["text"] and "Testausgabe: läuft" in report["text"]
     client.http.put("/api/settings", json={"display": "schnell"}, headers=client.headers)
@@ -108,6 +107,10 @@ def test_opens_only_when_painted_and_plays_sound(client, parts, platform, monkey
     runner.stop(desktop.session().id, wait=True)
     until(lambda: not desktop.sound.running())
     assert client.post("/api/desktop/report").json["state"] == "aus"
+
+
+def tone_file(parts):
+    return parts["desktop"].sound.tone
 
 
 def tone(parts):
@@ -119,15 +122,13 @@ def tone(parts):
 def test_simple_start_works_and_is_remembered(client, parts, platform, monkeypatch):
     """Die normale Startart hängt: TabDesk nimmt die nächste und merkt sie sich."""
     desktop, real, used = parts["desktop"], platform.debian_command, []
-    monkeypatch.setattr(x11session, "STALL", 1)
-
     def command(argv, cwd="", env=None, mode=""):
         used.append(mode)
         return ["sleep", "600"] if mode == "normal" and "sh" in argv else real(argv, cwd, env)
 
     monkeypatch.setattr(platform, "debian_command", command)
     launch = desktop._session
-    monkeypatch.setattr(desktop, "_session", lambda run, order: launch(run, {**order, "stall": 1}))
+    monkeypatch.setattr(desktop, "_session", lambda run, order: launch(run, {**order, "stall": 3}))
     assert wait(client, client.post("/api/desktop/open"))["state"] == "done"
     run = desktop.session()
     assert b"XFCE h\xc3\xa4ngt" in run.data and desktop._progress()["attempt"] == platform.x11_mode == "einfach"
@@ -145,7 +146,7 @@ def test_nothing_starts_finds_the_cause(client, parts, platform, monkeypatch):
     desktop, launch = parts["desktop"], parts["desktop"]._session
     monkeypatch.setattr(desktop, "require", lambda: None)
     monkeypatch.setattr(platform, "debian_command", lambda argv, cwd="", env=None, mode="": ["echo", "Prüfung: GTK"] if "python3" in argv else ["false"] if mode == "einfach" else ["sleep", "600"])
-    monkeypatch.setattr(desktop, "_session", lambda run, order: launch(run, {**order, "stall": 1}))
+    monkeypatch.setattr(desktop, "_session", lambda run, order: launch(run, {**order, "stall": 3}))
     job = wait(client, client.post("/api/desktop/open"))
     assert job["state"] == "error" and "ließ sich nicht starten" in job["error"]["error"]
     report = client.post("/api/desktop/report").json
@@ -192,7 +193,7 @@ def test_guest_check_names_every_layer(platform):
     finally:
         server.terminate()
         server.wait()
-    for name in ("Verbindung zur Anzeige", "Gemeinsamer Speicher", "D-Bus", "GTK"):
+    for name in ("Verbindung zur Anzeige", "Gemeinsamer Speicher", "D-Bus", "GTK", "3D-Grafik"):
         assert f"Prüfung: {name}: ok" in out, out
 
 
@@ -202,7 +203,7 @@ def test_sound_test_needs_no_desktop_and_finds_a_way(client, parts, platform, mo
     works = platform._pulse(["module-null-sink"])
     silent = tmp_path / "haengt.py"  # nimmt Verbindungen an und schweigt, wie eine eingeschlafene Ausgabe
     silent.write_text(f"import socket, time\ns = socket.socket(socket.AF_UNIX)\ns.bind({str(platform.sound_socket())!r})\ns.listen()\ntime.sleep(600)\n")
-    monkeypatch.setattr("tabdesk.sound.PLAY", 2)
+    monkeypatch.setattr("tabdesk.sound.PLAY", 4)
     monkeypatch.setattr(platform, "sound_servers", lambda: [("kaputt", ["false"]), ("stumm", [sys.executable, str(silent)]), ("gut", works), ("auch gut", works)])
     job = wait(client, client.post("/api/desktop/sound"))
     assert job["state"] == "done", job

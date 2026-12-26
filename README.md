@@ -2,7 +2,7 @@
 
 Eine Desktop-Oberfläche für dein Android-Tablet: Dateien verwalten, Programme aus Debian und von GitHub installieren und bedienen, alles per Finger, S Pen, Maus oder Tastatur. Gebaut für das Samsung Galaxy Tab S10+ mit Termux und Debian, ohne Root.
 
-Enthalten sind Desktop, Dateimanager, Texteditor, ein Programmkatalog, Programme von GitHub, Terminal, Downloads, Updates, eine Speicherübersicht, die Liste der laufenden Programme und ein Linux-Desktop mit Ton für Programme mit eigenem Fenster.
+Enthalten sind Desktop, Dateimanager, Texteditor, ein Programmkatalog, Programme von GitHub, Terminal, Downloads, Updates, eine Speicherübersicht, die Liste der laufenden Programme und ein Linux-Desktop mit Ton für Programme mit eigenem Fenster. Auch viele Windows-Programme (.exe) laufen.
 
 ## Wichtig zur Sicherheit
 
@@ -109,7 +109,8 @@ Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auc
 | Node.js-Programme, Shell-Skripte | Ja |
 | Fertige Linux-Programme für ARM64 aus GitHub-Releases, auch AppImage | Ja |
 | Programme mit eigenem Fenster | Ja, im Linux-Desktop. 3D läuft ohne Grafikchip und ist deshalb langsam |
-| Windows-Programme (.exe), macOS, nur für Intel/AMD oder Docker | Nein |
+| Windows-Programme (.exe, .msi) | Viele, siehe „Windows-Programme“. Du öffnest sie als Datei, nicht über den GitHub-Link |
+| Programme nur für macOS, Linux auf Intel/AMD oder Docker | Nein |
 | .deb-Pakete für ARM64 und Java-Programme (.jar) aus GitHub-Releases | Ja |
 | Quelltext in Go oder Rust | Ja, TabDesk baut ihn. Rust dauert oft 5 bis 30 Minuten |
 | Quelltext in C, C++, Java und anderen Sprachen ohne fertige Datei | Nur wenn Debian das Programm hat |
@@ -143,6 +144,27 @@ Schließt du das Programm, landest du wieder in TabDesk. In den Fenstern zum Öf
 
 Der Linux-Desktop läuft weiter, bis du ihn unter **Laufende Programme** stoppst oder TabDesk beendest.
 
+## Windows-Programme
+
+TabDesk startet .exe- und .msi-Dateien mit **Hangover**. Das ist Wine, ein freier Nachbau von Windows, zusammen mit den Übersetzern FEX und Box64 für Intel-Programme. Es läuft direkt in Termux und braucht weder Debian noch den Linux-Desktop, nur die App **Termux:X11**.
+
+**Einmal einrichten:** Symbol **Windows-Programme** antippen, dann **Installieren**. TabDesk lädt bis zu 500 MB und braucht rund 6 GB Platz. Am Ende prüft ein Selbsttest, welcher Übersetzer auf deinem Tablet geht.
+
+**Benutzen:** Tippe im Dateimanager eine .exe-Datei an. Ist es ein Installationsprogramm, steht das installierte Programm danach im Fenster **Windows-Programme**. Unten rechts bringt dich **Zurück zu TabDesk** hierher, das Programm läuft weiter. In Dateifenstern ist **T:** dein TabDesk-Ordner.
+
+**Läuft ein Programm nicht,** tippe im Fenster **Windows-Programme** auf das Regler-Symbol daneben und probiere eine andere Startart. TabDesk merkt sich deine Wahl.
+
+| Art | Klappt das? |
+|---|---|
+| Kleine und mittlere Programme, 32 und 64 Bit | Oft ja |
+| Installationsprogramme (.exe, .msi) | Oft ja |
+| .NET Framework | Oft ja, TabDesk startet sie wenn möglich als 32-Bit-Programm |
+| Neues .NET (ab Version 5) | Nur Versionen, die .NET schon mitbringen („self-contained“) |
+| 3D-Spiele, große Programme wie Photoshop oder Office | Langsam oder gar nicht |
+| Treiber, Kopierschutz, Anti-Cheat, Microsoft Store, Erweiterungen für Windows wie PowerToys | Nein |
+
+**Wine ist keine Sandbox.** Ein Windows-Programm kommt an alle Dateien, die Termux sieht. Starte nur Programme, denen du vertraust.
+
 ## Wenn etwas nicht klappt
 
 | Problem | Lösung |
@@ -157,6 +179,7 @@ Der Linux-Desktop läuft weiter, bis du ihn unter **Laufende Programme** stoppst
 | Linux-Desktop startet nicht oder bleibt schwarz | Fenster „Linux-Desktop“ → „Bericht ansehen“. |
 | Linux-Programm hat keinen Ton | Fenster „Linux-Desktop“ → „Testton abspielen“ und die Frage beantworten. |
 | Der Wechsel zu Termux:X11 klappt nicht | „Über anderen Apps einblenden“ für Termux erlauben. |
+| Windows-Programm startet nicht | Fenster „Windows-Programme“ → Regler-Symbol → andere Startart. Hilft das nicht: „Bericht ansehen“. |
 | Unklar, was fehlt | TabDesk → Einstellungen → Systemcheck, oder `tabdesk check` in Termux. |
 
 Befehle in Termux: `tabdesk` (starten), `tabdesk stop`, `restart`, `status`, `check`, `log`, `update`.
@@ -186,6 +209,8 @@ tabdesk/catalog.py    Programmkatalog             tabdesk/upkeep.py    Updates u
 tabdesk/x11probe.py   Prüft das Bild              tabdesk/archives.py  Entpacken
 tabdesk/procs.py      Prozesse, CPU und RAM       tabdesk/web.py       Downloads
 tabdesk/sound.py      Ton über PulseAudio         tabdesk/guestcheck.py  Sucht, was beim Start hängt
+tabdesk/windows.py    Windows-Programme mit Wine  tabdesk/winsession.py  X-Server und Windows-Schreibtisch
+tabdesk/pefile.py     Liest .exe und .lnk         windows/             kleine Hilfsprogramme samt Quelltext
 install.sh, scripts/  Einrichtung und Befehl      tests/               pytest und Bedienungstests
 ```
 

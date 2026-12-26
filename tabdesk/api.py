@@ -24,6 +24,7 @@ from .runner import Runner
 from .security import Auth
 from .trash import Trash
 from .upkeep import Upkeep
+from .windows import Windows
 
 log = logging.getLogger("tabdesk")
 
@@ -65,10 +66,11 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     once = threading.Lock()
     desktop = Desktop(platform, state, runner, settings)
     programs = Programs(platform, state, store, runner, desktop)
+    windows = Windows(platform, state, store, runner, desktop, settings)
     catalog = Catalog(platform, state)
     upkeep = Upkeep(programs, state, trash)
     app.extensions["tabdesk"] = {"auth": auth, "store": store, "trash": trash, "jobs": jobs, "settings": settings,
-                                 "runner": runner, "programs": programs, "desktop": desktop, "catalog": catalog, "upkeep": upkeep}
+                                 "runner": runner, "programs": programs, "desktop": desktop, "windows": windows, "catalog": catalog, "upkeep": upkeep}
 
     def housekeeping() -> None:
         try:
@@ -445,6 +447,39 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
         other = body().get("other") is True
         return in_background("Testton", "sound", lambda: desktop.sound.test(other, keep=desktop.session() is not None))
 
+    # --- Windows-Programme --------------------------------------------------------
+
+    @app.get("/api/windows")
+    def windows_status():
+        return jsonify(windows.status())
+
+    @app.post("/api/windows/<action>")
+    def windows_action(action: str):
+        data = body()
+        if action in ("setup", "test"):
+            return jsonify(getattr(windows, action)().summary())
+        if action == "start":
+            return jsonify(windows.start(data.get("id"), data.get("args"), data.get("way")).summary())
+        if action == "tool":
+            return jsonify(windows.tool(data.get("name")).summary())
+        if action == "inspect":
+            return jsonify(windows.inspect(data.get("path")))
+        if action == "report":
+            return jsonify(windows.report())
+        if action == "open":
+            windows.require()
+            return in_background("Windows öffnen", "windows", windows.open)
+        if action == "stop":
+            return in_background("Windows beenden", "windows-stop", windows.stop)
+        if action == "forget":
+            windows.forget(data.get("id"))
+            return jsonify(ok=True)
+        if action == "remove":
+            if data.get("confirm") is not True:
+                raise UserError("Endgültiges Löschen braucht eine Bestätigung.")
+            return in_background("Windows entfernen", "windows-remove", windows.remove)
+        raise UserError("Diese Funktion gibt es nicht.", "Lade die Seite neu.", 404, "http")
+
     @app.post("/api/runs/poll")
     def runs_poll():
         data = body()
@@ -456,7 +491,7 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
 
     @app.post("/api/runs/<run_id>/fix")
     def runs_fix(run_id):
-        return jsonify(programs.fix(run_id).summary())
+        return jsonify((windows if runner.get(run_id).kind == "windows" else programs).fix(run_id).summary())
 
     @app.post("/api/runs/<run_id>/<action>")
     def run_action(run_id: str, action: str):

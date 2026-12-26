@@ -111,3 +111,5 @@ export async function waitForJob(job, onProgress = () => {}) {
 }
 /** Startet den Linux-Desktop bei Bedarf und holt Termux:X11 nach vorne. Das kann Minuten dauern. */
 export const switchToDesktop = async () => waitForJob(await post('desktop/open'));
+/** Holt das Fenster eines laufenden Programms nach vorne: Windows-Programme haben ihren eigenen Schreibtisch. */
+export const showRun = async (run) => (['windows', 'winhost'].includes(run.kind) ? waitForJob(await post('windows/open')) : switchToDesktop());

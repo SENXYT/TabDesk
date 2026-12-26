@@ -102,9 +102,10 @@ class TermuxPlatform(Platform):
 
     def x11_server(self, fast: bool = False) -> list[str]:
         # Ohne „-legacy-drawing“ zeigen manche Grafikchips nur ein schwarzes Bild (siehe README von Termux:X11).
+        # DRI3 teilt Bilder mit dem Grafikchip. Programme in Debian haben keinen, der 3D-Treiber kann daran aber hängen.
         # Ohne „-noreset“ setzt sich der X-Server jedes Mal zurück, wenn der letzte Teilnehmer geht. Schon das
         # Nachsehen, ob er bereit ist, würde dann die Verbindung kappen, die XFCE gerade aufbaut.
-        return ["env", f"TMPDIR={self.prefix / 'tmp'}", str(self.prefix / "bin/termux-x11"), f":{self.display}", "-noreset", *([] if fast else ["-legacy-drawing"])]
+        return ["env", f"TMPDIR={self.prefix / 'tmp'}", str(self.prefix / "bin/termux-x11"), f":{self.display}", "-noreset", "-disable-dri3", *([] if fast else ["-legacy-drawing"])]
 
     def x11_facts(self) -> list[str]:
         facts = []
@@ -116,11 +117,42 @@ class TermuxPlatform(Platform):
         except OSError:
             facts.append("Prozessgruppe: nicht verfügbar")
         facts.append(f"{self._check_phantom()['title']}: {self._check_phantom()['detail']}")
-        result = self._run("dpkg-query", "-W", "-f", "${Package} ${Version}\n", "termux-x11-nightly", "pulseaudio", "proot", "proot-distro")
+        result = self._run("dpkg-query", "-W", "-f", "${Package} ${Version}\n", "termux-x11-nightly", "pulseaudio", "proot", "proot-distro", "hangover-wine")
         facts += result.stdout.split("\n")[:-1] if result else []
         # Termux darf nur seine eigenen Meldungen lesen, dazu gehört der X-Server.
         result = self._run("/system/bin/logcat", "-d", "-t", "60", "-s", "LorieNative:V", "Lorie:V", "Xlorie:V", "LorieTransport:V", "CmdEntryPoint:V", timeout=8)
         return [*facts, *(["Meldungen von Termux:X11:", *result.stdout.splitlines()[-40:]] if result and result.stdout.strip() else [])]
+
+    # --- Windows-Programme ------------------------------------------------
+
+    WINE = ["hangover-wine", "hangover-wowbox64", "hangover-libwow64fex", "hangover-libarm64ecfex"]
+
+    def wine_possible(self) -> bool:
+        return self.arch() == "aarch64"
+
+    def wine_home(self) -> Path | None:
+        # Hangover läuft direkt in Termux, ohne Debian und ohne proot.
+        home = self.prefix / "opt/hangover-wine"
+        return home if (home / "bin/wine").exists() and (home / "lib/wine/aarch64-windows/libarm64ecfex.dll").exists() else None
+
+    def wine_env(self) -> dict[str, str]:
+        return {"TMPDIR": str(self.prefix / "tmp"), "PULSE_SERVER": f"unix:{self.sound_socket()}"}
+
+    def wine_language(self, library: Path) -> str:
+        # Eine Bibliothek, die sich nicht laden lässt, würde jeden Start verhindern. Deshalb erst ausprobieren.
+        value = ":".join(filter(None, [str(library), os.environ.get("LD_PRELOAD", "")]))
+        result = self._run("env", f"LD_PRELOAD={value}", str(self.prefix / "bin/true"), timeout=15)
+        return value if result is not None and result.returncode == 0 and not result.stderr else ""
+
+    def wine_install(self) -> list[tuple[str, list[str]]]:
+        options = ["-y", "-o", "Dpkg::Options::=--force-confold"]
+        steps = self.x11_install()
+        if not steps or "x11-repo" not in steps[0][1]:
+            steps.insert(0, ("Termux-Paketquelle für Fenster einschalten", ["pkg", "install", *options, "x11-repo"]))
+        return [*steps, ("Hangover installieren (Wine mit Übersetzern)", ["pkg", "install", *options, "hangover"])]
+
+    def wine_remove(self) -> list[str]:
+        return ["apt-get", "remove", "-y", "hangover", *self.WINE]
 
     # --- Ton ------------------------------------------------------------
 

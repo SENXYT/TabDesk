@@ -142,6 +142,30 @@ class Platform:
         """fast: schnellere Anzeige, die auf manchen Tablets schwarz bleibt."""
         return ["Xvfb", f":{self.display}", "-screen", "0", "1555x973x24", "-nolisten", "tcp", "-noreset"]
 
+    # --- Windows-Programme: Wine mit Übersetzern (Hangover) ----------------------
+
+    def wine_home(self) -> Path | None:
+        """Ordner von Wine mit bin/ und lib/. None, wenn es nicht installiert ist."""
+        return None
+
+    def wine_possible(self) -> bool:
+        """Gibt es Wine für dieses Gerät?"""
+        return False
+
+    def wine_env(self) -> dict[str, str]:
+        """Was Wine auf diesem Gerät zusätzlich braucht. PULSE_SERVER kommt nur dazu, wenn Ton gewünscht ist."""
+        return {}
+
+    def wine_language(self, library: Path) -> str:
+        """Umgebungswert für LD_PRELOAD, damit Wine Deutsch erkennt. Leer, wenn das hier nicht nötig oder nicht möglich ist."""
+        return ""
+
+    def wine_install(self) -> list[tuple[str, list[str]]]:
+        return []
+
+    def wine_remove(self) -> list[str]:
+        return []
+
     # --- Ton -------------------------------------------------------------------
 
     def sound_socket(self) -> Path:

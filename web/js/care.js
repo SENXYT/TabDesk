@@ -101,7 +101,7 @@ export const openStorage = () => single('storage', () => {
       data.programs.length ? h('section', {}, h('h3', {}, 'Programme'), data.programs.map((p) => row(programIcon(p.name), p.name, p.size, { open: () => openProgram(p.id), note: p.shared && !p.size ? 'Steckt in mehreren Debian-Paketen, siehe „Debian“' : '' }))) : null,
       h('section', {}, h('h3', {}, 'Deine Ordner'), [...data.folders].sort((a, b) => b.size - a.size).map((f) => row(fileIcon('folder', f.name), f.name, f.size, { open: () => hooks.openFiles(f.path) }))),
       h('section', {}, h('h3', {}, 'Grundlage'), data.debian === null ? null : row(appIcon('desktop'), 'Debian', data.debian, { note: 'Linux selbst, der Linux-Desktop und alle Debian-Programme' }),
-        row(appIcon('settings'), 'Werkzeuge', data.tools, { note: 'Zum Beispiel Node.js, Go und Rust' }), data.logs ? row(appIcon('runs'), 'Protokolle', data.logs) : null),
+        row(appIcon('settings'), 'Werkzeuge', data.tools, { note: 'Zum Beispiel Node.js, Go und Rust' }), data.windows ? row(appIcon('windows'), 'Windows', data.windows, { note: 'Wine und alle Windows-Programme. Entfernen kannst du es unter „Windows-Programme“' }) : null, data.logs ? row(appIcon('runs'), 'Protokolle', data.logs) : null),
     ];
   }
   const view = report({ app: 'storage', title: 'Speicher', width: 46, height: 42, waiting: 'TabDesk misst, was wie viel Platz braucht. Bei vielen Dateien dauert das etwas.', start: () => api.post('storage'), paint });

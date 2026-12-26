@@ -74,7 +74,7 @@ export function stateText(run) {
 }
 const badge = (run) => h('span', { class: `state ${run.state}` }, stateText(run));
 const usageText = (usage) => [`CPU ${!usage || usage.measuring ? 'wird gemessen' : usage.cpu == null ? 'nicht verfügbar' : `${fmt.number(usage.cpu)} %`}`, `RAM ${!usage ? 'wird gemessen' : usage.ram == null ? 'nicht verfügbar' : fmt.size(usage.ram)}`];
-const runIcon = (run) => (run.kind === 'terminal' ? appIcon('terminal') : run.kind === 'install' ? appIcon('store') : ['desktop', 'sound'].includes(run.kind) ? appIcon('desktop') : programIcon(run.title));
+const runIcon = (run) => (run.kind === 'terminal' ? appIcon('terminal') : run.kind === 'install' ? appIcon('store') : ['desktop', 'sound'].includes(run.kind) ? appIcon('desktop') : run.kind === 'winhost' ? appIcon('windows') : programIcon(run.title));
 
 // Verbrauch nur abfragen, solange ihn jemand anzeigt.
 const usageViews = new Set();
@@ -180,7 +180,7 @@ export async function openRun(run) {
         if (error.code !== 'desktop_setup') throw error;
         live.dispatchEvent(new Event('desktop-setup'));
       } finally { fix.disabled = false; }
-    }) }, a.fix.kind === 'gui' ? a.fix.name : `„${a.fix.name}“ installieren`);
+    }) }, ['gui', 'windows'].includes(a.fix.kind) ? a.fix.name : `„${a.fix.name}“ installieren`);
     advice.replaceChildren(icon('warn'), h('div', {}, h('strong', {}, a.title), h('p', {}, a.text), fix || null));
   }
 
@@ -194,13 +194,13 @@ export async function openRun(run) {
     status.replaceChildren(badge(r), h('span', { class: 'quiet' }, duration(r)), usage);
     tools.replaceChildren(...[
       r.url && active && tool('globe', 'Im Browser öffnen', () => openWeb(r), 'primary'),
-      (r.gui || r.kind === 'desktop') && active && tool('desktop', 'Zum Fenster wechseln', api.switchToDesktop, 'primary'),
+      (r.gui || ['desktop', 'winhost'].includes(r.kind)) && active && tool('desktop', 'Zum Fenster wechseln', () => api.showRun(r), 'primary'),
       r.files > 0 && tool('Ergebnisse', `${fmt.count(r.files, 'neue Datei', 'neue Dateien')} in „Ergebnisse“ kopieren`, () => saveFiles(r), 'primary'),
       tool('copy', 'Text kopieren', copyText),
       r.restart && tool('refresh', active ? 'Neustarten' : 'Noch einmal starten', () => restart(r)),
       active && tool('stop', 'Stoppen', () => stop(r)),
     ].filter(Boolean));
-    line.hidden = !active || ['install', 'desktop', 'sound'].includes(r.kind);
+    line.hidden = !active || ['install', 'desktop', 'sound', 'winhost'].includes(r.kind);
     paintAdvice(r);
     if (!active) usage.replaceChildren();
   }
@@ -301,7 +301,7 @@ export function openRuns() {
       const active = isActive(run);
       return h('div', { class: 'run-row' }, h('button', { type: 'button', class: 'run-open', onclick: () => openRun(run) }, runIcon(run),
         h('span', { class: 'grow' }, h('strong', {}, run.title), h('span', { class: 'run-facts' }, badge(run), h('span', {}, duration(run)), active ? usageText(usage[run.id]).map((t) => h('span', {}, t)) : null))),
-      active && (run.gui || run.kind === 'desktop') ? button('desktop', 'Zum Fenster wechseln', () => guard(api.switchToDesktop)) : null,
+      active && (run.gui || ['desktop', 'winhost'].includes(run.kind)) ? button('desktop', 'Zum Fenster wechseln', () => guard(() => api.showRun(run))) : null,
       active ? button('stop', `${run.title} stoppen`, () => stop(run)) : null,
       run.restart ? button('refresh', `${run.title} neu starten`, () => guard(() => restart(run))) : null,
       active ? null : button('close', `${run.title} aus der Liste entfernen`, () => guard(() => api.post(`runs/${run.id}/forget`))));

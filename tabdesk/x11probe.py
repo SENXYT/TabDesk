@@ -83,3 +83,62 @@ def look(path: str, rows: int = 24, timeout: float = 5) -> dict | None:
         return None
     finally:
         x.sock.close()
+
+
+class Keyboard:
+    """Gibt Windows-Programmen die Tastatur zurück.
+
+    Schließt sich in Wine ein Dialog, landet die Tastatur bei der Wine-Leiste und bleibt dort, auch wenn das Programm
+    längst ein neues Fenster zeigt. Dann kommt kein Tastendruck mehr an.
+    """
+
+    def __init__(self, path: str):
+        self.path, self.x, self.lost = path, None, 0
+
+    def _tree(self, window: int) -> tuple[int, list[int]]:
+        head, data = self.x.ask(15, 0, struct.pack("<I", window))
+        return struct.unpack("<I", head[12:16])[0], list(struct.unpack(f"<{len(data) // 4}I", data))
+
+    def _program(self, window: int) -> str:
+        return self.x.prop(window, "WM_CLASS").split(b"\0")[0].decode("latin-1").lower()
+
+    def _shown(self, window: int) -> bool:
+        state, size = self.x.ask(3, 0, struct.pack("<I", window)), self.x.ask(14, 0, struct.pack("<I", window))
+        return bool(state and size) and state[0][26] == 2 and min(struct.unpack("<HH", size[0][16:20])) > 1
+
+    def target(self) -> int | None:
+        """Fenster, das die Tastatur haben sollte. None, wenn alles stimmt."""
+        focus = struct.unpack("<I", self.x.ask(43, 0, b"")[0][8:12])[0]
+        if focus < 2 or focus == self.x.root or self._program(focus) != "explorer.exe":
+            return None
+        parent, inside = self._tree(focus)
+        windows = inside if parent == self.x.root else self._tree(parent)[1]
+        # Die Leiste ist das älteste sichtbare Fenster von Wine selbst und hat deshalb die kleinste Nummer.
+        bar = min((w for w in windows if self._shown(w) and self._program(w) == "explorer.exe"), default=0)
+        for window in reversed(windows):  # oberstes zuerst
+            if window == focus or not self._shown(window) or (name := self._program(window)) == "leiste.exe":
+                continue
+            if name == "explorer.exe":
+                if window == bar:
+                    continue
+                return None  # das Startmenü: Das soll offen bleiben
+            return window
+        return None
+
+    def check(self) -> bool:
+        """Regelmäßig aufrufen. Greift erst ein, wenn der Fehler zweimal hintereinander besteht."""
+        try:
+            self.x = self.x or _X(self.path, 3)
+            window = self.target()
+            self.lost = self.lost + 1 if window else 0
+            if self.lost < 2:
+                return False
+            self.lost = 0
+            self.x.sock.sendall(struct.pack("<BBHII", 42, 2, 3, window, 0))
+            self.x.ask(43, 0, b"")  # erst weiter, wenn der X-Server fertig ist
+            return True
+        except (OSError, struct.error, TypeError, IndexError):
+            if self.x:
+                self.x.sock.close()
+            self.x = None
+            return False

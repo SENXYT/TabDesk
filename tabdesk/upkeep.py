@@ -122,7 +122,7 @@ class Upkeep:
         return {
             "total": disk.total, "free": disk.free, "folders": folders, "trash": size(self.trash.dir), "programs": sorted(programs, key=lambda p: -p["size"]),
             "tools": size(base / TOOLS) if base else 0, "debian": size(rootfs, inside) - debian_cache if rootfs else None, "debian_cache": debian_cache,
-            "previews": size(self.state / "vorschau"), "logs": size(self.state / "logs"),
+            "windows": size(self.state / "windows") + size(self.platform.wine_home()), "previews": size(self.state / "vorschau"), "logs": size(self.state / "logs"),
         }
 
     def _package_size(self, program: dict) -> int:

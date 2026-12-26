@@ -5,6 +5,7 @@ Aufruf: x11session.py AUFTRAG (JSON)
   server          Befehl für den X-Server
   attempts        Startarten für XFCE [{key, argv}]. Hängt eine, kommt die nächste.
   check           Befehl, der am Ende herausfindet, was hängt, wenn keine Startart klappt
+  graphics        Befehl, der nach dem Start einmal prüft, ob 3D geht. Nur für den Bericht
   sign, back      Datei, die der Knopf „Zurück zu TabDesk“ anlegt, und der Befehl, der dann läuft
   state           Datei für den Fortschritt: TabDesk liest ihn dort, statt selbst nachzusehen
 Läuft als eigenes Programm im Runner und braucht deshalb nur die Standardbibliothek.
@@ -18,7 +19,7 @@ import subprocess
 import sys
 import time
 
-if __name__ == "__main__":  # „python -I“ kennt den eigenen Ordner nicht
+if not __package__:  # „python -I“ kennt den eigenen Ordner nicht
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
     import x11probe
 else:
@@ -158,6 +159,12 @@ class Session:
         result = []
         for pid, (name, state, used) in members.items():
             parts = [f"{name} {state} {used:.1f}s"]
+            try:
+                with open(f"/proc/{pid}/maps", encoding="utf-8", errors="replace") as handle:
+                    maps = handle.read()
+                parts += [f"Fäden={len(os.listdir(f'/proc/{pid}/task'))}", *(["3D-Treiber geladen"] if "libgallium" in maps else [])]
+            except OSError:
+                pass
             for file in ("wchan", "syscall"):
                 try:
                     with open(f"/proc/{pid}/{file}", encoding="utf-8") as handle:
@@ -168,12 +175,12 @@ class Session:
             result.append(" ".join(parts))
         return "; ".join(result)
 
-    def run(self) -> int:
+    def serve(self) -> subprocess.Popen | None:
+        """Startet den X-Server und wartet, bis er antwortet."""
         order, path = self.order, self.order["socket"]
-        self.save()
         if answers(path):
             print("Es läuft schon ein X-Server mit dieser Nummer.", flush=True)
-            return 1
+            return None
         # Reste nach einem harten Ende, zum Beispiel durch Android
         for left in (path, order["sign"], os.path.join(os.path.dirname(os.path.dirname(path)), f".X{path.rsplit('X', 1)[-1]}-lock")):
             try:
@@ -186,9 +193,17 @@ class Session:
         while not answers(path):
             if server.poll() is not None or time.monotonic() > deadline:
                 print("Der X-Server ist nicht gestartet.", flush=True)
-                return server.poll() or 1
+                return None
             time.sleep(0.2)
         self.say("Die Anzeige antwortet.")
+        return server
+
+    def run(self) -> int:
+        order = self.order
+        self.save()
+        server = self.serve()
+        if not server:
+            return 1
         session = None
         for number, attempt in enumerate(order["attempts"], 1):
             self.say(f"XFCE startet, Startart „{attempt['key']}“.", stage="xfce", attempt=attempt["key"], number=number)
@@ -205,7 +220,13 @@ class Session:
             return 1
         seconds = round(time.monotonic() - self.begin, 1)
         self.say(f"Der Linux-Desktop ist bereit nach {seconds} Sekunden.", stage="ready", ready=seconds)
+        graphics, deadline = self.start(order["graphics"]), time.monotonic() + 30
         while server.poll() is None and session.poll() is None:
+            if graphics and (graphics.poll() is not None or time.monotonic() > deadline):
+                if graphics.returncode is None:
+                    self.say("3D-Grafik hängt auf diesem Gerät. Programme, die sie brauchen, starten nicht.")
+                    end(graphics)
+                graphics = None
             self.nap()
             self.look_for_sign()
         return next(c.returncode for c in (session, server) if c.returncode is not None)

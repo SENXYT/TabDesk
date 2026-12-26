@@ -5,11 +5,18 @@ import { confirmBox, dialog, guard, h, notify } from './ui.js';
 import { Win, windows } from './wm.js';
 import { add, live, openRun, stop, allRuns } from './runs.js';
 
-const act = (label, action, { name, type = '' } = {}) => h('button', { type: 'button', class: `button ${type}`, onclick: (e) => guard(async () => {
+export const act = (label, action, { name, type = '' } = {}) => h('button', { type: 'button', class: `button ${type}`, onclick: (e) => guard(async () => {
   const el = e.currentTarget;
   el.disabled = true;
   try { await action(); } finally { el.disabled = false; }
 }) }, name ? icon(name) : null, label);
+
+/** Zeigt einen Bericht zum Kopieren. Liefert true, wenn der zusätzliche Knopf gedrückt wurde. */
+export const reportBox = (title, hint, text, wide = null) => dialog((close) => [h('h2', {}, title), h('p', {}, hint),
+  h('details', {}, h('summary', {}, 'Bericht'), h('pre', { class: 'report' }, text)),
+  h('div', { class: 'dialog-buttons' }, h('button', { type: 'button', class: 'button', onclick: () => close() }, 'Schließen'),
+    h('button', { type: 'button', class: 'button', onclick: () => guard(async () => { await navigator.clipboard.writeText(text); notify({ title: 'Bericht kopiert', type: 'ok', keep: false }); }) }, icon('copy'), 'Bericht kopieren'),
+    wide ? h('button', { type: 'button', class: 'button primary', onclick: () => close(true) }, wide) : null)], { className: 'wide' });
 
 const NO_SOUND = 'Android nimmt den Ton an, gibt ihn aber nicht hörbar aus. Kopiere den Bericht und schicke ihn weiter.';
 let connected = null;
@@ -51,16 +58,10 @@ export function openDesktop(reason = '') {
     await restartNow();
   };
 
-  const report = (title, hint, text, wide = null) => dialog((close) => [h('h2', {}, title), h('p', {}, hint),
-    h('details', {}, h('summary', {}, 'Bericht'), h('pre', { class: 'report' }, text)),
-    h('div', { class: 'dialog-buttons' }, h('button', { type: 'button', class: 'button', onclick: () => close() }, 'Schließen'),
-      h('button', { type: 'button', class: 'button', onclick: () => guard(async () => { await navigator.clipboard.writeText(text); notify({ title: 'Bericht kopiert', type: 'ok', keep: false }); }) }, icon('copy'), 'Bericht kopieren'),
-      wide ? h('button', { type: 'button', class: 'button primary', onclick: () => close(true) }, wide) : null)], { className: 'wide' });
-
   /** Selbstprüfung: Zeichnet XFCE nichts, oder zeigt Termux:X11 es nur nicht an? */
   async function black(display) {
     const found = await api.post('desktop/report');
-    if (!await report(found.title, found.hint, found.text, found.state === 'anzeige' ? 'Andere Anzeigeart probieren' : null)) return;
+    if (!await reportBox(found.title, found.hint, found.text, found.state === 'anzeige' ? 'Andere Anzeigeart probieren' : null)) return;
     await connected.saveSettings({ display: display === 'schnell' ? 'sicher' : 'schnell' });
     await restartNow();
   }
@@ -73,17 +74,17 @@ export function openDesktop(reason = '') {
       let found;
       try { found = await api.waitForJob(await api.post('desktop/sound', { other: silent.size > 0 })); } catch (error) {
         if (!error.data?.text) throw error;
-        await report(error.message, error.hint, error.data.text);
+        await reportBox(error.message, error.hint, error.data.text);
         return;
       } finally { note.hide(); }
-      if (silent.has(found.variant)) { await report('Alle Ausgabewege sind probiert', NO_SOUND, found.text); return; }
+      if (silent.has(found.variant)) { await reportBox('Alle Ausgabewege sind probiert', NO_SOUND, found.text); return; }
       const last = silent.add(found.variant).size >= found.of;
       const heard = await dialog((close) => [h('h2', {}, 'Hast du drei Töne gehört?'), h('p', {}, 'Wenn nicht: Stell zuerst die Medienlautstärke lauter.'),
         h('p', { class: 'quiet' }, `Ausgabeweg ${found.variant} von ${found.of}: ${found.title}`),
         h('div', { class: 'dialog-buttons' }, h('button', { type: 'button', class: 'button', onclick: () => close('no') }, last ? 'Nein' : 'Nein, anderen Weg probieren'), h('button', { type: 'button', class: 'button primary', onclick: () => close('yes') }, 'Ja'))]);
       if (heard === 'yes') notify({ title: 'Der Ton ist eingerichtet', type: 'ok', keep: false });
       if (heard !== 'no') return;
-      if (last) { await report('Alle Ausgabewege sind probiert', NO_SOUND, found.text); return; }
+      if (last) { await reportBox('Alle Ausgabewege sind probiert', NO_SOUND, found.text); return; }
     }
   }
 

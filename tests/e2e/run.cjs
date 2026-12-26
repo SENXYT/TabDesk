@@ -40,7 +40,7 @@ async function finger(page) {
 
 test('Anmeldung entfernt den Startcode aus der Adresse', false, async (p) => {
   assert.equal(new URL(p.url()).hash, '');
-  assert.equal(await p.locator('.desk-icon').count(), 12);
+  assert.equal(await p.locator('.desk-icon').count(), 13);
   await shot(p, 'schreibtisch');
   await p.reload();
   await p.locator('.start').waitFor();
@@ -547,6 +547,44 @@ test('Linux-Desktop: einrichten, öffnen, wechseln, beenden', false, async (p) =
   await win(p, 'Laufende Programme').locator('button[aria-label="Schließen"]').click();
   await w.locator('button', { hasText: 'Beenden' }).click();
   await start.waitFor();
+});
+
+test('Windows-Programme: einrichten, Datei antippen, Startart wählen', false, async (p, root) => {
+  const status = { possible: true, arch: 'aarch64', ready: false, app: true, apk: 'https://example.org/x.apk', setup: null, running: null, programs: [], broken: [], net: true, space: 50e9 };
+  await p.route('**/api/windows', (r) => r.fulfill({ json: status }));
+  await p.locator('.desk-icon', { hasText: 'Windows-Programme' }).click();
+  const w = win(p, 'Windows-Programme');
+  await w.locator('.setup-step.done', { hasText: 'Termux:X11' }).waitFor();
+  assert.match(await w.innerText(), /6 GB[\s\S]*keine Sandbox/);
+  await shot(p, 'windows-einrichten');
+  status.ready = true;
+  status.broken = ['.NET-Programme'];
+  status.programs = [{ id: 'menu:1', name: 'Notepad++', place: 'In Windows installiert', about: 'Windows-Programm, 32 Bit', gui: true, last: 0, ways: { names: ['FEX', 'Box64'], now: 0 } },
+    { id: '/Downloads/werkzeug.exe', name: 'werkzeug', place: 'Datei in „Downloads“', about: 'Windows-Programm ohne eigenes Fenster, 64 Bit', gui: false, last: 0, ways: { names: ['FEX'], now: 0 } }];
+  await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await w.locator('.care-row').nth(1).waitFor();
+  await shot(p, 'windows');
+  const asked = [];
+  await p.route('**/api/windows/start', (r) => { asked.push(r.request().postDataJSON()); r.fulfill({ status: 400, json: { error: 'Nur ein Test', hint: '' } }); });
+  await w.getByRole('button', { name: 'Startart für Notepad++' }).click();
+  await p.locator('.dialog button', { hasText: 'Box64' }).click();
+  await p.locator('.dialog', { hasText: 'Nur ein Test' }).getByRole('button', { name: 'Verstanden' }).click();
+  // Ohne Fenster: erst nach Angaben fragen
+  await w.locator('.care-row').nth(1).getByRole('button', { name: 'Starten' }).click();
+  await p.locator('.dialog input').fill('--hilfe');
+  await p.locator('.dialog').getByRole('button', { name: 'Starten' }).click();
+  await p.locator('.dialog', { hasText: 'Nur ein Test' }).getByRole('button', { name: 'Verstanden' }).click();
+  assert.deepEqual(asked, [{ id: 'menu:1', way: 1 }, { id: '/Downloads/werkzeug.exe', args: '--hilfe' }]);
+  await w.locator('button[aria-label="Schließen"]').click();
+  // Eine .exe im Dateimanager
+  fs.copyFileSync(path.join(__dirname, '../../windows/pruefung64.exe'), path.join(root, 'Downloads/pruefung64.exe'));
+  await p.locator('.desk-icon', { hasText: 'Dateien' }).click();
+  await go(p, 'Downloads');
+  await item(p, 'pruefung64.exe').dblclick();
+  await p.locator('.dialog', { hasText: '64 Bit' }).locator('p', { hasText: 'nicht eingesperrt' }).waitFor();
+  await shot(p, 'windows-nachfrage');
+  await p.locator('.dialog').getByRole('button', { name: 'Abbrechen' }).click();
+  fs.unlinkSync(path.join(root, 'Downloads/pruefung64.exe'));
 });
 
 test('Testton: fragt nach und probiert andere Ausgabewege', false, async (p) => {
