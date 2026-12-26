@@ -525,12 +525,13 @@ test('Linux-Desktop: einrichten, öffnen, wechseln, beenden', false, async (p) =
   if (!await start.waitFor({ timeout: 4000 }).then(() => true, () => false)) return; // ohne XFCE auf diesem Rechner
   await shot(p, 'linux-desktop');
   await start.click();
-  await w.locator('button', { hasText: 'Zum Linux-Desktop wechseln' }).waitFor({ timeout: 60000 });
-  await w.getByRole('button', { name: 'Ich sehe nur Schwarz' }).click();
+  await w.locator('.callout', { hasText: 'weiter benutzen' }).waitFor();
+  await w.getByRole('button', { name: 'Bericht ansehen' }).click();
   await p.locator('.dialog h2', { hasText: 'startet noch' }).waitFor();
   await p.locator('.dialog').getByRole('button', { name: 'Schließen' }).click();
+  await w.locator('button', { hasText: 'Zum Linux-Desktop wechseln' }).waitFor({ timeout: 60000 });
   await p.locator('.note', { hasText: 'Der Linux-Desktop startet' }).waitFor({ state: 'detached', timeout: 60000 });
-  await w.getByRole('button', { name: 'Ich sehe nur Schwarz' }).click();
+  await w.getByRole('button', { name: 'Bericht ansehen' }).click();
   await p.locator('.dialog h2', { hasText: 'XFCE läuft und zeichnet richtig' }).waitFor();
   await p.locator('.dialog summary').click();
   await shot(p, 'linux-bericht');
@@ -546,6 +547,24 @@ test('Linux-Desktop: einrichten, öffnen, wechseln, beenden', false, async (p) =
   await win(p, 'Laufende Programme').locator('button[aria-label="Schließen"]').click();
   await w.locator('button', { hasText: 'Beenden' }).click();
   await start.waitFor();
+});
+
+test('Testton: fragt nach und probiert andere Ausgabewege', false, async (p) => {
+  const status = { app: true, installed: true, running: null, setup: null, apk: '', size: 'normal', display: 'sicher', sound: 'an', has_sound: true };
+  const asked = [];
+  await p.route('**/api/desktop', (r) => r.fulfill({ json: status }));
+  await p.route('**/api/desktop/sound', (r) => {
+    asked.push(r.request().postDataJSON().other);
+    r.fulfill({ json: { id: 'x', state: 'done', result: { variant: asked.length, of: 2, title: 'Weg', text: 'Ton über Weg: abgespielt' } } });
+  });
+  await p.locator('.desk-icon', { hasText: 'Linux-Desktop' }).click();
+  await win(p, 'Linux-Desktop').getByRole('button', { name: 'Testton abspielen' }).click();
+  await p.locator('.dialog h2', { hasText: 'Hast du drei Töne gehört?' }).waitFor();
+  await shot(p, 'testton');
+  await p.locator('.dialog').getByRole('button', { name: 'Nein, anderen Weg probieren' }).click();
+  await p.locator('.dialog').getByRole('button', { name: 'Nein', exact: true }).click();
+  await p.locator('.dialog h2', { hasText: 'Alle Ausgabewege sind probiert' }).waitFor();
+  assert.deepEqual(asked, [false, true]);
 });
 
 test('Abfragen liegen immer vor den Fenstern', false, async (p) => {

@@ -62,6 +62,7 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     settings = config.Settings(state / "settings.json")
     cache = state / "vorschau"
     runner = Runner(state / "logs", port)
+    once = threading.Lock()
     desktop = Desktop(platform, state, runner, settings)
     programs = Programs(platform, state, store, runner, desktop)
     catalog = Catalog(platform, state)
@@ -420,13 +421,20 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
     def desktop_setup():
         return jsonify(desktop.setup(programs.apt_names()).summary())
 
+    def in_background(title: str, kind: str, work):
+        """Kann Minuten dauern: läuft als Aufgabe, damit der Browser frei bleibt. Doppeltes Antippen startet nichts doppelt."""
+        with once:
+            job = next((j for j in jobs.list(kind) if j.state == "running"), None) or jobs.start(title, 0, lambda job: work(), kind)
+        return jsonify(job.to_dict())
+
     @app.post("/api/desktop/open")
     def desktop_open():
-        return jsonify(desktop.open())
+        desktop.require()
+        return in_background("Linux-Desktop öffnen", "desktop", desktop.open)
 
     @app.post("/api/desktop/restart")
     def desktop_restart():
-        return jsonify(desktop.restart())
+        return in_background("Linux-Desktop neu starten", "desktop", desktop.restart)
 
     @app.post("/api/desktop/report")
     def desktop_report():
@@ -434,8 +442,8 @@ def create_app(platform: Platform, port: int = config.DEFAULT_PORT, on_shutdown=
 
     @app.post("/api/desktop/sound")
     def desktop_sound():
-        desktop.test_sound()
-        return jsonify(ok=True)
+        other = body().get("other") is True
+        return in_background("Testton", "sound", lambda: desktop.sound.test(other, keep=desktop.session() is not None))
 
     @app.post("/api/runs/poll")
     def runs_poll():

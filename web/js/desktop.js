@@ -11,9 +11,7 @@ const act = (label, action, { name, type = '' } = {}) => h('button', { type: 'bu
   try { await action(); } finally { el.disabled = false; }
 }) }, name ? icon(name) : null, label);
 
-/** Startet den Desktop bei Bedarf und holt Termux:X11 nach vorne. */
-export const switchToDesktop = () => api.post('desktop/open');
-
+const NO_SOUND = 'Android nimmt den Ton an, gibt ihn aber nicht hörbar aus. Kopiere den Bericht und schicke ihn weiter.';
 let connected = null;
 export const connectDesktop = (parts) => { connected = parts; };
 
@@ -29,25 +27,64 @@ export function openDesktop(reason = '') {
     return h('div', { class: 'form-row' }, h('strong', {}, label), group, note ? h('span', { class: 'quiet' }, note) : null);
   };
 
+  /** Wartet auf den Desktop und zeigt dabei, was gerade passiert. */
+  async function waitFor(path) {
+    const note = notify({ title: 'Der Linux-Desktop startet', text: 'TabDesk wechselt von selbst dorthin, sobald er fertig ist.', running: true, keep: false });
+    let shown = '';
+    const watch = setInterval(async () => {
+      const s = await api.get('desktop').catch(() => null);
+      if (!s?.stage || s.stage === shown) return;
+      shown = s.stage;
+      note.update({ text: shown });
+      refresh().catch(() => {});
+    }, 2000);
+    try {
+      const job = await api.post(path);
+      refresh().catch(() => {});
+      await api.waitForJob(job);
+    } finally { clearInterval(watch); note.hide(); await refresh(); }
+  }
+  const restartNow = () => waitFor('desktop/restart');
+
   const restart = async () => {
     if (!await confirmBox({ title: 'Linux-Desktop neu starten?', text: 'Offene Linux-Programme werden dabei beendet. Speichere vorher, was du dort bearbeitest.', ok: 'Neu starten' })) return;
-    await api.post('desktop/restart');
-    await refresh();
+    await restartNow();
   };
+
+  const report = (title, hint, text, wide = null) => dialog((close) => [h('h2', {}, title), h('p', {}, hint),
+    h('details', {}, h('summary', {}, 'Bericht'), h('pre', { class: 'report' }, text)),
+    h('div', { class: 'dialog-buttons' }, h('button', { type: 'button', class: 'button', onclick: () => close() }, 'Schließen'),
+      h('button', { type: 'button', class: 'button', onclick: () => guard(async () => { await navigator.clipboard.writeText(text); notify({ title: 'Bericht kopiert', type: 'ok', keep: false }); }) }, icon('copy'), 'Bericht kopieren'),
+      wide ? h('button', { type: 'button', class: 'button primary', onclick: () => close(true) }, wide) : null)], { className: 'wide' });
 
   /** Selbstprüfung: Zeichnet XFCE nichts, oder zeigt Termux:X11 es nur nicht an? */
   async function black(display) {
     const found = await api.post('desktop/report');
-    const other = display === 'schnell' ? 'sicher' : 'schnell';
-    const wish = await dialog((close) => [h('h2', {}, found.title), h('p', {}, found.hint),
-      h('details', {}, h('summary', {}, 'Bericht'), h('pre', { class: 'report' }, found.text)),
-      h('div', { class: 'dialog-buttons' }, h('button', { type: 'button', class: 'button', onclick: () => close() }, 'Schließen'),
-        h('button', { type: 'button', class: 'button', onclick: () => guard(async () => { await navigator.clipboard.writeText(found.text); notify({ title: 'Bericht kopiert', type: 'ok', keep: false }); }) }, icon('copy'), 'Bericht kopieren'),
-        found.state === 'anzeige' ? h('button', { type: 'button', class: 'button primary', onclick: () => close(true) }, 'Andere Anzeigeart probieren') : null)], { className: 'wide' });
-    if (!wish) return;
-    await connected.saveSettings({ display: other });
-    await api.post('desktop/restart');
-    await refresh();
+    if (!await report(found.title, found.hint, found.text, found.state === 'anzeige' ? 'Andere Anzeigeart probieren' : null)) return;
+    await connected.saveSettings({ display: display === 'schnell' ? 'sicher' : 'schnell' });
+    await restartNow();
+  }
+
+  /** Spielt den Testton und fragt nach: Ob wirklich etwas zu hören ist, weiß nur ein Mensch. */
+  async function testSound() {
+    const silent = new Set(); // Ausgabewege, bei denen nichts zu hören war
+    for (;;) {
+      const note = notify({ title: 'Testton', text: 'Gleich hörst du drei Töne. Das kann eine halbe Minute dauern.', running: true, keep: false });
+      let found;
+      try { found = await api.waitForJob(await api.post('desktop/sound', { other: silent.size > 0 })); } catch (error) {
+        if (!error.data?.text) throw error;
+        await report(error.message, error.hint, error.data.text);
+        return;
+      } finally { note.hide(); }
+      if (silent.has(found.variant)) { await report('Alle Ausgabewege sind probiert', NO_SOUND, found.text); return; }
+      const last = silent.add(found.variant).size >= found.of;
+      const heard = await dialog((close) => [h('h2', {}, 'Hast du drei Töne gehört?'), h('p', {}, 'Wenn nicht: Stell zuerst die Medienlautstärke lauter.'),
+        h('p', { class: 'quiet' }, `Ausgabeweg ${found.variant} von ${found.of}: ${found.title}`),
+        h('div', { class: 'dialog-buttons' }, h('button', { type: 'button', class: 'button', onclick: () => close('no') }, last ? 'Nein' : 'Nein, anderen Weg probieren'), h('button', { type: 'button', class: 'button primary', onclick: () => close('yes') }, 'Ja'))]);
+      if (heard === 'yes') notify({ title: 'Der Ton ist eingerichtet', type: 'ok', keep: false });
+      if (heard !== 'no') return;
+      if (last) { await report('Alle Ausgabewege sind probiert', NO_SOUND, found.text); return; }
+    }
   }
 
   function sizes(now) {
@@ -64,18 +101,15 @@ export function openDesktop(reason = '') {
     const app = !s.apk || s.app === true;
     if (s.installed && (app || s.app === null)) {
       body.replaceChildren(...[h('h2', {}, 'Linux-Desktop'), h('p', {}, 'Hier öffnen sich Programme, die ein eigenes Fenster haben. TabDesk startet ihn von selbst, wenn du so ein Programm startest.'),
-        h('div', { class: 'go-row' }, act(s.running ? 'Zum Linux-Desktop wechseln' : 'Linux-Desktop öffnen', async () => {
-          const note = s.running ? null : notify({ title: 'Der Linux-Desktop startet', text: 'TabDesk wechselt, sobald er fertig ist. Beim ersten Mal dauert das bis zu einer Minute.', running: true, keep: false });
-          try { await switchToDesktop(); } finally { note?.hide(); }
-          await refresh();
-        }, { name: 'desktop', type: 'primary big' }),
+        h('div', { class: 'go-row' }, s.running && !s.ready ? null : act(s.running ? 'Zum Linux-Desktop wechseln' : 'Linux-Desktop öffnen', () => (s.running ? api.switchToDesktop() : waitFor('desktop/open')), { name: 'desktop', type: 'primary big' }),
           s.running ? act('Beenden', async () => { await stop(allRuns().find((r) => r.id === s.running) || { id: s.running }); }, { name: 'stop' }) : null),
+        s.running && !s.ready ? h('div', { class: 'callout' }, icon('refresh'), h('div', {}, h('p', {}, s.stage), h('p', { class: 'quiet' }, 'Du kannst TabDesk solange weiter benutzen.'))) : null,
         s.app === null && s.apk ? h('p', { class: 'quiet' }, 'Bleibt der Wechsel aus, fehlt vielleicht die App Termux:X11: ', h('a', { href: s.apk, target: '_blank', rel: 'noopener' }, 'App laden')) : null,
         s.running && s.stale ? h('div', { class: 'callout' }, icon('info'), h('div', {}, h('p', {}, 'Die neue Einstellung gilt erst nach einem Neustart des Linux-Desktops.'), h('div', {}, act('Neu starten', restart, { name: 'refresh', type: 'small' })))) : null,
-        h('div', { class: 'form-row' }, h('strong', {}, 'Nichts zu sehen?'), act('Ich sehe nur Schwarz', () => black(s.display), { name: 'help' })),
+        h('div', { class: 'form-row' }, h('strong', {}, 'Nichts zu sehen, oder er startet nicht?'), act('Bericht ansehen', () => black(s.display), { name: 'help' })),
         choice('Anzeige', 'display', s.display, [['sicher', 'Sicher'], ['schnell', 'Schnell']], '„Sicher“ hilft Geräten, die sonst schwarz bleiben. „Schnell“ kann flüssiger sein.'),
-        s.has_sound ? choice('Ton', 'sound', s.sound, [['an', 'Normal'], ['anders', 'Andere Ausgabe'], ['aus', 'Aus']]) : null,
-        s.has_sound ? (s.sound === 'aus' ? null : h('div', {}, act('Testton abspielen', () => api.post('desktop/sound'), { name: 'sound' }), h('p', { class: 'quiet' }, 'Du solltest drei Töne hören. Wenn nicht, prüfe die Medienlautstärke und nimm dann „Andere Ausgabe“.')))
+        s.has_sound ? choice('Ton', 'sound', s.sound, [['an', 'An'], ['aus', 'Aus']]) : null,
+        s.has_sound ? (s.sound === 'aus' ? null : h('div', {}, act('Testton abspielen', testSound, { name: 'sound' }), h('p', { class: 'quiet' }, 'Geht auch, wenn der Linux-Desktop nicht läuft. TabDesk sucht dabei selbst den passenden Ausgabeweg.')))
           : h('div', { class: 'form-row' }, h('strong', {}, 'Ton'), h('span', { class: 'quiet' }, 'Damit Linux-Programme Ton ausgeben, fehlen noch ein paar kleine Pakete.'), s.setup ? act('Installation ansehen', () => openRun(allRuns().find((r) => r.id === s.setup)), { name: 'runs' }) : act('Ton einrichten', async () => { openRun(add(await api.post('desktop/setup'))); await refresh(); }, { name: 'sound' })),
         sizes(s.size),
         h('div', { class: 'form-row' }, h('strong', {}, 'So bedienst du ihn'), h('ul', {}, ['Tippen ist ein Mausklick, Tippen mit zwei Fingern ein Rechtsklick. Mit zwei Fingern wischst du durch lange Seiten.', 'Die Zurück-Geste zeigt die Bildschirmtastatur.', '„Zurück zu TabDesk“ steht unten in der Leiste. Die Linux-Programme laufen dabei weiter.', 'Ragt ein Fenster unten heraus, tippe doppelt auf seine Titelleiste. Dann füllt es den Bildschirm.', 'Beim Öffnen und Speichern stehen deine TabDesk-Ordner links in der Leiste, zum Beispiel „Bilder“ und „Downloads“.'].map((t) => h('li', {}, t))))].filter(Boolean));

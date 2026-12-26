@@ -158,7 +158,7 @@ function openHelp() {
       topic('Programme installieren', 'Suche unter „Programme“ im Katalog von Debian und tippe ein Programm an. Hast du ein Projekt auf GitHub gefunden, kopiere im Browser den Link und füge ihn in dasselbe Feld ein. TabDesk zeigt dir vorher, was installiert wird und ob es auf deinem Tablet läuft.', 'Braucht ein Programm eine Datei, tippst du sie einfach an. Passt das Formular nicht, änderst du es unter „Anpassen“.'),
       topic('Programm fragt im Terminal nach einer Datei?', 'Tippe unter dem Terminal auf „Datei einfügen“, wähle die Datei und tippe auf „Senden“.'),
       topic('Programme mit eigenem Fenster', 'Sie öffnen sich im Linux-Desktop in der App Termux:X11. TabDesk wechselt beim Starten von selbst dorthin. Schließt du das Programm, bist du wieder hier.', 'Unten links steht dort „Zurück zu TabDesk“. Die Zurück-Geste zeigt die Tastatur, Tippen mit zwei Fingern ist ein Rechtsklick.'),
-      topic('Linux-Desktop bleibt schwarz?', 'Öffne in TabDesk das Fenster „Linux-Desktop“ und tippe auf „Ich sehe nur Schwarz“. TabDesk prüft dann, woran es liegt.'),
+      topic('Linux-Desktop bleibt schwarz oder startet nicht?', 'Öffne in TabDesk das Fenster „Linux-Desktop“ und tippe auf „Bericht ansehen“. TabDesk prüft dann, woran es liegt.'),
       topic('Update hat etwas kaputt gemacht?', 'Unter „Updates“ und beim Programm selbst bringt „Vorige Version“ den alten Stand zurück. Das geht für Programme von GitHub.'),
       topic('Fenster', 'Ziehe ein Fenster an den linken oder rechten Rand für eine Bildschirmhälfte, nach oben für die volle Größe.'),
       topic('Wo liegen meine Dateien?', 'Im Ordner „TabDesk“ auf dem Tablet. Du findest ihn auch in der Samsung-App „Eigene Dateien“ unter „Interner Speicher“.'),

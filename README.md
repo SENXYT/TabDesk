@@ -109,7 +109,7 @@ Deine Dateien liegen im Ordner `TabDesk` im internen Speicher. Du siehst ihn auc
 | Node.js-Programme, Shell-Skripte | Ja |
 | Fertige Linux-Programme für ARM64 aus GitHub-Releases, auch AppImage | Ja |
 | Programme mit eigenem Fenster | Ja, im Linux-Desktop. 3D läuft ohne Grafikchip und ist deshalb langsam |
-| Nur Windows, macOS, Intel/AMD oder Docker | Nein |
+| Windows-Programme (.exe), macOS, nur für Intel/AMD oder Docker | Nein |
 | .deb-Pakete für ARM64 und Java-Programme (.jar) aus GitHub-Releases | Ja |
 | Quelltext in Go oder Rust | Ja, TabDesk baut ihn. Rust dauert oft 5 bis 30 Minuten |
 | Quelltext in C, C++, Java und anderen Sprachen ohne fertige Datei | Nur wenn Debian das Programm hat |
@@ -137,9 +137,9 @@ Sie laufen im Linux-Desktop XFCE. Angezeigt wird er von der App **Termux:X11**. 
 
 Schließt du das Programm, landest du wieder in TabDesk. In den Fenstern zum Öffnen und Speichern stehen deine TabDesk-Ordner links in der Leiste. Ist alles zu klein oder zu groß, ändere es im Fenster **Linux-Desktop**.
 
-**Ton.** Im Fenster **Linux-Desktop** spielt **Testton abspielen** drei Töne. Steht dort **Ton einrichten**, tippe das zuerst an. Hörst du nichts, prüfe die Medienlautstärke und wähle dann **Andere Ausgabe**.
+**Ton.** Im Fenster **Linux-Desktop** spielt **Testton abspielen** drei Töne. Steht dort **Ton einrichten**, tippe das zuerst an. Das geht auch, wenn der Linux-Desktop nicht läuft. TabDesk fragt danach, ob du etwas gehört hast. Tippst du auf **Nein**, probiert es den nächsten von mehreren Ausgabewegen und merkt sich den, der klappt. Solange der Linux-Desktop läuft, bleibt der Ton bereit und braucht etwas Akku.
 
-**Bildschirm bleibt schwarz?** Geh zurück zu TabDesk, öffne das Fenster **Linux-Desktop** und tippe auf **Ich sehe nur Schwarz**. TabDesk prüft, ob Linux nichts zeichnet oder ob nur die App das Bild nicht zeigt, und schlägt den nächsten Schritt vor. Der Bericht dort hilft bei der Fehlersuche. Er enthält technische Angaben zum Tablet, aber keine deiner Dateien.
+**Der Linux-Desktop startet nicht oder bleibt schwarz?** Hängt XFCE beim Start, merkt TabDesk das und probiert von selbst bis zu drei Startarten. Die erste, die klappt, merkt es sich. Klappt keine, sucht TabDesk die Ursache. Tippe im Fenster **Linux-Desktop** auf **Bericht ansehen**: Dort steht, was passiert ist, und oft der nächste Schritt. Der Bericht enthält technische Angaben zum Tablet, aber keine deiner Dateien.
 
 Der Linux-Desktop läuft weiter, bis du ihn unter **Laufende Programme** stoppst oder TabDesk beendest.
 
@@ -154,8 +154,8 @@ Der Linux-Desktop läuft weiter, bis du ihn unter **Laufende Programme** stoppst
 | „Bitte über den Startknopf öffnen“ | Genau das tun. Der Browser wurde gewechselt oder seine Daten wurden gelöscht. |
 | Installation bricht ab | Im Fenster steht der Grund. Es bleibt nichts Halbes zurück. |
 | Programm wird „von Android beendet“ | Schritt 2, „Untergeordnete Prozesse“, oder das Programm braucht zu viel RAM. |
-| Termux:X11 bleibt schwarz | Fenster „Linux-Desktop“ → „Ich sehe nur Schwarz“. |
-| Linux-Programm hat keinen Ton | Fenster „Linux-Desktop“ → „Testton abspielen“, dann „Andere Ausgabe“. |
+| Linux-Desktop startet nicht oder bleibt schwarz | Fenster „Linux-Desktop“ → „Bericht ansehen“. |
+| Linux-Programm hat keinen Ton | Fenster „Linux-Desktop“ → „Testton abspielen“ und die Frage beantworten. |
 | Der Wechsel zu Termux:X11 klappt nicht | „Über anderen Apps einblenden“ für Termux erlauben. |
 | Unklar, was fehlt | TabDesk → Einstellungen → Systemcheck, oder `tabdesk check` in Termux. |
 
@@ -185,6 +185,7 @@ tabdesk/desktop.py    XFCE und Termux:X11         tabdesk/x11session.py  X-Serve
 tabdesk/catalog.py    Programmkatalog             tabdesk/upkeep.py    Updates und Speicherübersicht
 tabdesk/x11probe.py   Prüft das Bild              tabdesk/archives.py  Entpacken
 tabdesk/procs.py      Prozesse, CPU und RAM       tabdesk/web.py       Downloads
+tabdesk/sound.py      Ton über PulseAudio         tabdesk/guestcheck.py  Sucht, was beim Start hängt
 install.sh, scripts/  Einrichtung und Befehl      tests/               pytest und Bedienungstests
 ```
 

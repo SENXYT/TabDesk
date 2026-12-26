@@ -109,3 +109,5 @@ export async function waitForJob(job, onProgress = () => {}) {
   if (job.state === 'error') throw new ApiError(job.error || {}, 0);
   return job.result;
 }
+/** Startet den Linux-Desktop bei Bedarf und holt Termux:X11 nach vorne. Das kann Minuten dauern. */
+export const switchToDesktop = async () => waitForJob(await post('desktop/open'));

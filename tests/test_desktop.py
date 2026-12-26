@@ -2,9 +2,11 @@
 
 import http.server
 import io
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -13,8 +15,8 @@ import zipfile
 import pytest
 
 from direct import DirectPlatform
-from tabdesk import analyze, web, x11probe
-from tabdesk.desktop import Desktop, explain_start, session_files
+from tabdesk import analyze, web, x11probe, x11session
+from tabdesk.desktop import CHECK, MODES, explain_start, session_files
 from tabdesk.platforms.termux import TermuxPlatform
 from tabdesk.runner import Run, Step
 from test_programs import github, install  # noqa: F401
@@ -28,6 +30,13 @@ def platform(tmp_path, monkeypatch):
     monkeypatch.setenv("TABDESK_FILES", str(tmp_path / "TabDesk"))
     monkeypatch.setenv("TABDESK_STATE", str(tmp_path / "state"))
     return DirectPlatform(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def tidy(parts):
+    """Auch nach einem Fehler nichts weiterlaufen lassen, sonst scheitern die nächsten Tests mit."""
+    yield
+    parts["runner"].stop_all()
 
 
 def until(check, seconds=20):
@@ -60,53 +69,163 @@ def test_window_program_opens_and_everything_stops(client, parts, platform, gith
     subprocess.run(["touch", str(platform.debian_home() / ".config/tabdesk-desktop/zurueck")], check=True)
     until((platform.base / "zurueck").exists)
     assert run.state == session.state == "running"
-    client.post("/api/desktop/open")
+    client.job(client.post("/api/desktop/open"))
     assert shown[-1] == "hin", "Größe wird nur einmal eingestellt"
     runner.stop(run.id, wait=True)
     assert run.state == "stopped" and shown[-1] == "zurück" and session.state == "running"
     runner.stop(session.id, wait=True)
-    assert session.state == "stopped" and not desktop.ready()
+    assert session.state == "stopped" and not x11session.answers(str(platform.x11_socket()))
+
+
+def wait(client, response):
+    return client.job(response, patience=9000)
 
 
 @pytest.mark.skipif(not XFCE or not shutil.which("pulseaudio"), reason="XFCE oder PulseAudio fehlt")
 def test_opens_only_when_painted_and_plays_sound(client, parts, platform, monkeypatch):
     runner, desktop, seen = parts["runner"], parts["desktop"], []
-    real = x11probe.look
-    monkeypatch.setattr(x11probe, "look", lambda path: seen.append(real(path)) or seen[-1])
-    monkeypatch.setattr(platform, "show_x11", lambda: seen.append("gezeigt") or True)
-    monkeypatch.setattr(platform, "sound_servers", lambda other=False: [["false"], platform._pulse(["module-null-sink"])])
-    assert client.post("/api/desktop/open").status_code == 200
-    shown = seen.index("gezeigt")
-    assert Desktop.painted(seen[shown - 1]) and not Desktop.painted(seen[0]), "erst wechseln, wenn etwas zu sehen ist"
+    monkeypatch.setattr(platform, "show_x11", lambda: seen.append(x11probe.look(str(platform.x11_socket()))) or True)
+    first, second = client.post("/api/desktop/open"), client.post("/api/desktop/open")
+    assert first.json["id"] == second.json["id"], "zweimal tippen startet nur einmal"
+    assert wait(client, first)["state"] == "done"
+    assert desktop.painted(seen[0]), "erst wechseln, wenn etwas zu sehen ist"
+    status = client.get("/api/desktop").json
+    assert status["ready"] and status["stage"] == "Der Linux-Desktop ist bereit." and not status["stale"]
     session = desktop.session()
-    until(lambda: platform.sound_socket().exists())
-    assert b"andere" in session.data, "zweite Tonausgabe übernimmt"
-    env = {**os.environ, **platform.sound_env()}
-    record = subprocess.Popen(["parec", "-d", "@DEFAULT_MONITOR@", "--format=s16le", "--latency-msec=50"], stdout=subprocess.PIPE, env=env)
-    response = client.post("/api/desktop/sound")
-    assert response.status_code == 200, response.json
+    until(lambda: desktop.sound.running())
+    until(platform.sound_socket().exists)
+    record = subprocess.Popen(["parec", "-d", "@DEFAULT_MONITOR@", "--format=s16le", "--latency-msec=50"], stdout=subprocess.PIPE, env={**os.environ, **platform.sound_env()})
+    time.sleep(0.5)
+    subprocess.run(["paplay", str(tone(parts))], env={**os.environ, **desktop.program_env()}, timeout=10, check=True)
     time.sleep(0.5)
     record.terminate()
     assert max(record.communicate()[0]) > 0, "Ton kommt an"
     report = client.post("/api/desktop/report").json
-    assert report["state"] == "anzeige" and "xfwm4" in report["text"] and "Bereit nach" in report["text"]
-    assert not client.get("/api/desktop").json["stale"]
-    client.http.put("/api/settings", json={"display": "schnell", "sound": "aus"}, headers=client.headers)
-    assert client.get("/api/desktop").json["stale"] and client.post("/api/desktop/sound").json["code"] == "sound"
-    assert client.post("/api/desktop/restart").json["stale"] is False and session.done.is_set()
+    assert report["state"] == "anzeige" and "xfwm4" in report["text"] and "Startart: normal" in report["text"] and "Testausgabe: läuft" in report["text"]
+    client.http.put("/api/settings", json={"display": "schnell"}, headers=client.headers)
+    assert client.get("/api/desktop").json["stale"]
+    assert wait(client, client.post("/api/desktop/restart"))["result"]["stale"] is False and session.done.is_set()
     runner.stop(desktop.session().id, wait=True)
-    assert client.post("/api/desktop/report").json["state"] == "aus" and not platform.sound_socket().exists()
+    until(lambda: not desktop.sound.running())
+    assert client.post("/api/desktop/report").json["state"] == "aus"
+
+
+def tone(parts):
+    parts["desktop"].sound._write_tone()
+    return parts["desktop"].sound.tone
+
+
+@pytest.mark.skipif(not XFCE, reason="XFCE fehlt")
+def test_simple_start_works_and_is_remembered(client, parts, platform, monkeypatch):
+    """Die normale Startart hängt: TabDesk nimmt die nächste und merkt sie sich."""
+    desktop, real, used = parts["desktop"], platform.debian_command, []
+    monkeypatch.setattr(x11session, "STALL", 1)
+
+    def command(argv, cwd="", env=None, mode=""):
+        used.append(mode)
+        return ["sleep", "600"] if mode == "normal" and "sh" in argv else real(argv, cwd, env)
+
+    monkeypatch.setattr(platform, "debian_command", command)
+    launch = desktop._session
+    monkeypatch.setattr(desktop, "_session", lambda run, order: launch(run, {**order, "stall": 1}))
+    assert wait(client, client.post("/api/desktop/open"))["state"] == "done"
+    run = desktop.session()
+    assert b"XFCE h\xc3\xa4ngt" in run.data and desktop._progress()["attempt"] == platform.x11_mode == "einfach"
+    windows = subprocess.run(["xprop", "-display", f":{platform.display}", "-root", "_NET_CLIENT_LIST"], capture_output=True, text=True).stdout
+    assert windows.count("0x") >= 2, "Leiste und Hintergrund"
+    parts["runner"].stop(run.id, wait=True)
+    assert run.state == "stopped"
+    platform.x11_mode = "normal"
+    type(desktop)(platform, desktop.marks.parent, desktop.runner, desktop.settings)
+    assert platform.x11_mode == "einfach" and set(MODES) <= set(used)
+
+
+@pytest.mark.skipif(not shutil.which("Xvfb"), reason="Xvfb fehlt")
+def test_nothing_starts_finds_the_cause(client, parts, platform, monkeypatch):
+    desktop, launch = parts["desktop"], parts["desktop"]._session
+    monkeypatch.setattr(desktop, "require", lambda: None)
+    monkeypatch.setattr(platform, "debian_command", lambda argv, cwd="", env=None, mode="": ["echo", "Prüfung: GTK"] if "python3" in argv else ["false"] if mode == "einfach" else ["sleep", "600"])
+    monkeypatch.setattr(desktop, "_session", lambda run, order: launch(run, {**order, "stall": 1}))
+    job = wait(client, client.post("/api/desktop/open"))
+    assert job["state"] == "error" and "ließ sich nicht starten" in job["error"]["error"]
+    report = client.post("/api/desktop/report").json
+    assert report["state"] == "aus" and "ließ sich nicht" in report["title"]
+    assert "Prüfung: GTK" in report["text"] and report["text"].count("XFCE hängt") == 2 and "beendet (Code 1)" in report["text"] and "Bereit nach: nie" in report["text"]
+
+
+@pytest.mark.skipif(not shutil.which("Xvfb"), reason="Xvfb fehlt")
+def test_stopping_while_loading_is_no_error(client, parts, platform, monkeypatch):
+    desktop = parts["desktop"]
+    monkeypatch.setattr(desktop, "require", lambda: None)
+    monkeypatch.setattr(platform, "debian_command", lambda *args, **kw: ["sleep", "600"])
+    job = client.post("/api/desktop/open")
+    until(lambda: desktop._progress().get("stage") == "xfce")
+    status = client.get("/api/desktop").json
+    assert not status["ready"] and "XFCE lädt" in status["stage"]
+    run = desktop.session()
+    parts["runner"].stop(run.id, wait=True)
+    assert wait(client, job)["state"] == "cancelled" and run.state == "stopped" and "bereit" not in run.data.decode()
+
+
+@pytest.mark.skipif(not shutil.which("Xvfb"), reason="Xvfb fehlt")
+def test_looking_does_not_reset_the_server(platform):
+    """Früher setzte sich der X-Server nach jedem Nachsehen zurück und warf dabei andere hinaus."""
+    server = subprocess.Popen(platform.x11_server())
+    try:
+        until(lambda: x11session.answers(str(platform.x11_socket())))
+        xprop = ["xprop", "-display", f":{platform.display}", "-root"]
+        subprocess.run([*xprop, "-f", "TEST", "8s", "-set", "TEST", "da"], check=True)
+        x11probe.look(str(platform.x11_socket()))
+        time.sleep(0.3)
+        assert '"da"' in subprocess.run([*xprop, "TEST"], capture_output=True, text=True).stdout
+    finally:
+        server.terminate()
+        server.wait()
+
+
+@pytest.mark.skipif(not XFCE, reason="XFCE fehlt")
+def test_guest_check_names_every_layer(platform):
+    server = subprocess.Popen(platform.x11_server())
+    try:
+        until(lambda: x11session.answers(str(platform.x11_socket())))
+        out = subprocess.run(["dbus-run-session", "--", sys.executable, "-c", CHECK.read_text("utf-8")], capture_output=True, text=True, timeout=60, env={**os.environ, **platform.x11_env()}).stdout
+    finally:
+        server.terminate()
+        server.wait()
+    for name in ("Verbindung zur Anzeige", "Gemeinsamer Speicher", "D-Bus", "GTK"):
+        assert f"Prüfung: {name}: ok" in out, out
+
+
+@pytest.mark.skipif(not shutil.which("pulseaudio"), reason="PulseAudio fehlt")
+def test_sound_test_needs_no_desktop_and_finds_a_way(client, parts, platform, monkeypatch, tmp_path):
+    desktop = parts["desktop"]
+    works = platform._pulse(["module-null-sink"])
+    silent = tmp_path / "haengt.py"  # nimmt Verbindungen an und schweigt, wie eine eingeschlafene Ausgabe
+    silent.write_text(f"import socket, time\ns = socket.socket(socket.AF_UNIX)\ns.bind({str(platform.sound_socket())!r})\ns.listen()\ntime.sleep(600)\n")
+    monkeypatch.setattr("tabdesk.sound.PLAY", 2)
+    monkeypatch.setattr(platform, "sound_servers", lambda: [("kaputt", ["false"]), ("stumm", [sys.executable, str(silent)]), ("gut", works), ("auch gut", works)])
+    job = wait(client, client.post("/api/desktop/sound"))
+    assert job["state"] == "done", job
+    assert job["result"]["variant"] == 3 and "kaputt: startet nicht" in job["result"]["text"] and "stumm: nimmt den Ton an" in job["result"]["text"]
+    assert not desktop.sound.running() and not desktop.session(), "danach läuft nichts weiter"
+    assert wait(client, client.post("/api/desktop/sound", other=True))["result"]["variant"] == 4
+    assert wait(client, client.post("/api/desktop/sound"))["result"]["variant"] == 4, "gemerkt"
+    monkeypatch.setattr(platform, "sound_servers", lambda: [("kaputt", ["false"])])
+    failed = wait(client, client.post("/api/desktop/sound"))
+    assert "keinen Ton" in failed["error"]["error"] and "kaputt" in failed["error"]["text"]
+    client.http.put("/api/settings", json={"sound": "aus"}, headers=client.headers)
+    assert wait(client, client.post("/api/desktop/sound"))["error"]["code"] == "sound"
 
 
 @pytest.mark.skipif(not shutil.which("Xvfb"), reason="Xvfb fehlt")
 def test_report_tells_black_screen_apart(client, parts, platform):
     runner = parts["runner"]
     run = runner.start(Run("Linux-Desktop", "desktop", [Step("Start", platform.x11_server())]))
-    until(parts["desktop"].ready)
+    until(lambda: x11session.answers(str(platform.x11_socket())))
     now = x11probe.look(str(platform.x11_socket()))
     assert (now["width"], now["height"], now["wm"], now["black"]) == (1555, 973, False, 1.0)
     assert client.post("/api/desktop/report").json["state"] == "laedt"
-    run.extra["ready"] = 1
+    parts["desktop"].progress.write_text(json.dumps({"ready": 1}))
     assert client.post("/api/desktop/report").json["state"] == "xfce"
     runner.stop(run.id, wait=True)
     assert x11probe.look(str(platform.x11_socket())) is None
@@ -164,7 +283,7 @@ def test_setup_needs_termux_x11(client, parts, platform, monkeypatch):
     assert client.http.post("/api/desktop/open").status_code in (401, 403)
     seen = []
     monkeypatch.setattr(platform, "x11_install", lambda: [("Anzeige", ["true"])])
-    monkeypatch.setattr(platform, "debian_command", lambda argv, cwd="", env=None: seen.append(argv) or ["true"])
+    monkeypatch.setattr(platform, "debian_command", lambda argv, cwd="", env=None, mode="": seen.append(argv) or ["true"])
     parts["programs"].apt_names = lambda: {"libgtk-3-0", "xfce4"}
     run = parts["runner"].get(client.post("/api/desktop/setup").json["id"])
     assert run.done.wait(20) and run.state == "done"
@@ -181,9 +300,14 @@ def test_termux_commands(tmp_path, monkeypatch):
     command = platform.debian_command(["app"], env={"DISPLAY": ":7"})
     assert f"{tmp_path}/usr/tmp/.X11-unix:/tmp/.X11-unix" in command and command[-1] == "app"
     assert not any(".X11-unix" in part for part in platform.debian_command(["app"]))
-    assert platform.x11_server(True)[-1] == ":7" and platform.x11_server()[-1] == "-legacy-drawing" and len(platform.x11_install()) == 3
+    assert "-noreset" in platform.x11_server() and "-legacy-drawing" not in platform.x11_server(True) and platform.x11_server()[-1] == "-legacy-drawing" and len(platform.x11_install()) == 3
     assert f"{tmp_path}/usr/tmp/tabdesk-ton:/tmp/tabdesk-ton" in platform.debian_command(["app"], env=platform.sound_env())
-    assert "module-aaudio-sink" in platform.sound_servers(True)[0] and "module-sles-sink" in platform.sound_servers()[0]
+    assert [name for name, _ in platform.sound_servers()][:2] == ["OpenSL ES", "AAudio"]
+    assert not any("suspend" in part for _, command in platform.sound_servers() for part in command), "wacht auf Android nicht mehr auf"
+    careful = platform.debian_command(["app"], env={"DISPLAY": ":7"}, mode="vorsichtig")
+    assert careful[:3] == ["env", "PROOT_NO_SECCOMP=1", "proot-distro"] and careful.index("--no-sysvipc") < careful.index("--")
+    platform.x11_mode = "einfach"
+    assert "--no-sysvipc" in platform.debian_command(["app"], env={"DISPLAY": ":7"}) and "--no-sysvipc" not in platform.debian_command(["app"])
     monkeypatch.setenv("TERMUX_APP__APK_RELEASE", "GITHUB")
     assert "sharedUid" in platform.x11_apk()
     monkeypatch.setenv("TERMUX_APP__APK_RELEASE", "F_DROID")

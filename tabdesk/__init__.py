@@ -1,3 +1,3 @@
 """TabDesk: Desktop-Oberfläche für Termux auf Android-Tablets."""
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"

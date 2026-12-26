@@ -27,7 +27,7 @@ _ALLOWED = {
     "wall": ("lagune", "abendrot", "nordlicht", "graphit"),
     "desktop": ("klein", "normal", "gross"),
     "display": ("sicher", "schnell"),
-    "sound": ("an", "anders", "aus"),
+    "sound": ("an", "aus"),
     "scale": (0.9, 1, 1.15, 1.3),
 }
 

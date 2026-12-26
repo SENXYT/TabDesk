@@ -37,7 +37,7 @@ class DirectPlatform(LinuxPlatform):
     def guest_python(self):
         return f"3.{sys.version_info[1]}"
 
-    def debian_command(self, argv, cwd="", env=None):
+    def debian_command(self, argv, cwd="", env=None, mode=""):
         keep = [f"{k}={v}" for k, v in os.environ.items() if k in ("PATH", "HTTPS_PROXY", "SSL_CERT_FILE")]
         keep.append(f"HOME={self.guest_home}")
         return ["env", "-i", f"--chdir={cwd or self.guest_files}", *keep, "TERM=xterm-256color", *(f"{k}={v}" for k, v in (env or {}).items()), *argv]

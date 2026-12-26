@@ -40,6 +40,11 @@ class TermuxPlatform(Platform):
         # Das verhindert Versehen, ist aber KEINE Sandbox.
         return ["--isolated"]
 
+    def start_mode(self, mode: str) -> tuple[list[str], list[str]]:
+        # Beides ersetzt proot durch eigene Technik, die auf neuen Android-Versionen hängen kann.
+        # „vorsichtig“ ist langsam, umgeht dafür die Abkürzung über seccomp.
+        return {"einfach": ([], ["--no-sysvipc"]), "vorsichtig": (["PROOT_NO_SECCOMP=1"], ["--no-sysvipc"])}.get(mode, ([], []))
+
     def _run(self, *argv: str, timeout: float = 10) -> subprocess.CompletedProcess | None:
         try:
             return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -97,13 +102,20 @@ class TermuxPlatform(Platform):
 
     def x11_server(self, fast: bool = False) -> list[str]:
         # Ohne „-legacy-drawing“ zeigen manche Grafikchips nur ein schwarzes Bild (siehe README von Termux:X11).
-        return ["env", f"TMPDIR={self.prefix / 'tmp'}", str(self.prefix / "bin/termux-x11"), f":{self.display}", *([] if fast else ["-legacy-drawing"])]
+        # Ohne „-noreset“ setzt sich der X-Server jedes Mal zurück, wenn der letzte Teilnehmer geht. Schon das
+        # Nachsehen, ob er bereit ist, würde dann die Verbindung kappen, die XFCE gerade aufbaut.
+        return ["env", f"TMPDIR={self.prefix / 'tmp'}", str(self.prefix / "bin/termux-x11"), f":{self.display}", "-noreset", *([] if fast else ["-legacy-drawing"])]
 
     def x11_facts(self) -> list[str]:
         facts = []
         for name in ("ro.product.model", "ro.build.version.release", "ro.board.platform", "ro.hardware.egl"):
             result = self._run("/system/bin/getprop", name)
             facts.append(f"{name}: {result.stdout.strip() if result and result.stdout.strip() else 'nicht verfügbar'}")
+        try:  # In dieser Gruppe bremst Android Apps, die nicht zu sehen sind.
+            facts.append(f"Prozessgruppe: {Path('/proc/self/cpuset').read_text('utf-8').strip()}")
+        except OSError:
+            facts.append("Prozessgruppe: nicht verfügbar")
+        facts.append(f"{self._check_phantom()['title']}: {self._check_phantom()['detail']}")
         result = self._run("dpkg-query", "-W", "-f", "${Package} ${Version}\n", "termux-x11-nightly", "pulseaudio", "proot", "proot-distro")
         facts += result.stdout.split("\n")[:-1] if result else []
         # Termux darf nur seine eigenen Meldungen lesen, dazu gehört der X-Server.
@@ -121,14 +133,14 @@ class TermuxPlatform(Platform):
     def has_sound_server(self) -> bool:
         return (self.prefix / "bin/pulseaudio").exists()
 
-    def sound_servers(self, other: bool = False) -> list[list[str]]:
-        sinks = [["module-sles-sink"], ["module-aaudio-sink"]]
-        if other:
-            sinks.reverse()
-        commands = [self._pulse(sink) for sink in sinks]
+    def sound_player(self) -> str:
+        return str(self.prefix / "bin/paplay")
+
+    def sound_servers(self) -> list[tuple[str, list[str]]]:
+        ways = [("OpenSL ES", self._pulse(["module-sles-sink"])), ("AAudio", self._pulse(["module-aaudio-sink"]))]
         # Auf manchen Samsung-Geräten findet PulseAudio die Android-Tonbibliothek nur mit dieser Hilfe.
         helper = Path("/system/lib64/libskcodec.so")
-        return commands + ([["env", f"LD_PRELOAD={helper}", *c] for c in commands] if helper.exists() else [])
+        return ways + ([(f"{name} mit Samsung-Hilfe", ["env", f"LD_PRELOAD={helper}", *command]) for name, command in ways] if helper.exists() else [])
 
     def x11_preferences(self, scale: int, first: bool) -> bool:
         wanted = ["displayResolutionMode:scaled", f"displayScale:{scale}"]

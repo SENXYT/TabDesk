@@ -58,11 +58,12 @@ class Platform:
     def login_flags(self) -> list[str]:
         return []
 
-    def debian_command(self, argv: list[str], cwd: str = GUEST_FILES, env: dict[str, str] | None = None) -> list[str]:
+    def debian_command(self, argv: list[str], cwd: str = GUEST_FILES, env: dict[str, str] | None = None, mode: str = "") -> list[str]:
         """Befehl als Liste, nie als Shell-Text: Dateinamen können so nichts ausführen."""
         if not argv or argv[0].startswith("-"):
             raise ValueError("ungültiger Programmname")
-        cmd = ["proot-distro", "login", CONTAINER, *self.login_flags()]
+        host_env, flags = self.start_mode(mode or self.x11_mode) if (env or {}).get("DISPLAY") else ([], [])
+        cmd = [*(["env", *host_env] if host_env else []), "proot-distro", "login", CONTAINER, *self.login_flags(), *flags]
         cmd += ["--bind", f"{self.files_root()}:{GUEST_FILES}", "--work-dir", cwd]
         if (env or {}).get("DISPLAY"):
             folder = self.x11_socket().parent
@@ -94,6 +95,13 @@ class Platform:
         rootfs = self.container_rootfs()
         return bool(rootfs) and all(any((rootfs / d / p).is_symlink() or (rootfs / d / p).exists() for d in ("usr/bin", "usr/local/bin")) for p in programs)
 
+    def debian_version(self) -> str:
+        rootfs = self.container_rootfs()
+        try:
+            return (rootfs / "etc/debian_version").read_text("utf-8").strip() if rootfs else "nicht verfügbar"
+        except OSError:
+            return "nicht verfügbar"
+
     def debian_german(self) -> bool:
         rootfs = self.container_rootfs()
         return bool(rootfs) and any((rootfs / "usr/lib/locale" / n).exists() for n in ("locale-archive", "de_DE.utf8"))
@@ -102,6 +110,13 @@ class Platform:
 
     # Eigene Nummer, damit ein selbst gestarteter Desktop (:0, :1) nicht stört.
     display = 7
+
+    # Startart, die auf diesem Gerät zuletzt geklappt hat. Sie gilt auch für die Programme im Desktop.
+    x11_mode = "normal"
+
+    def start_mode(self, mode: str) -> tuple[list[str], list[str]]:
+        """Umgebung und Schalter für proot-distro bei dieser Startart: normal, einfach oder vorsichtig."""
+        return [], []
 
     def x11_socket(self) -> Path:
         return Path(f"/tmp/.X11-unix/X{self.display}")
@@ -125,7 +140,7 @@ class Platform:
 
     def x11_server(self, fast: bool = False) -> list[str]:
         """fast: schnellere Anzeige, die auf manchen Tablets schwarz bleibt."""
-        return ["Xvfb", f":{self.display}", "-screen", "0", "1555x973x24", "-nolisten", "tcp"]
+        return ["Xvfb", f":{self.display}", "-screen", "0", "1555x973x24", "-nolisten", "tcp", "-noreset"]
 
     # --- Ton -------------------------------------------------------------------
 
@@ -139,15 +154,21 @@ class Platform:
     def has_sound_server(self) -> bool:
         return bool(shutil.which("pulseaudio"))
 
-    def sound_servers(self, other: bool = False) -> list[list[str]]:
-        """Mögliche Befehle für die Tonausgabe, der beste zuerst. other: andere Reihenfolge."""
-        return [self._pulse(["module-null-sink"])]
+    def sound_player(self) -> str:
+        """Programm, das eine WAV-Datei ohne Debian abspielt."""
+        return shutil.which("paplay") or "paplay"
+
+    def sound_servers(self) -> list[tuple[str, list[str]]]:
+        """Mögliche Ausgabewege als (Name, Befehl), der beste zuerst."""
+        return [("Testausgabe", self._pulse(["module-null-sink"]))]
 
     def _pulse(self, sink: list[str]) -> list[str]:
         folder = self.sound_socket().parent
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        return ["pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no", "--exit-idle-time=-1", "--disable-shm=yes", "--log-level=error",
-                "-L", " ".join(sink), "-L", f"module-native-protocol-unix auth-anonymous=1 socket={self.sound_socket()}", "-L", "module-suspend-on-idle timeout=8"]
+        # Bewusst ohne „module-suspend-on-idle“: Aus dieser Pause wacht die Ausgabe auf Android oft nicht mehr auf,
+        # und jedes Programm, das danach Ton abspielt, hängt.
+        return ["pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no", "--exit-idle-time=-1", "--disable-shm=yes", "--log-level=notice",
+                "-L", " ".join(sink), "-L", f"module-native-protocol-unix auth-anonymous=1 socket={self.sound_socket()}"]
 
     def x11_facts(self) -> list[str]:
         """Angaben für den Bericht, wenn der Desktop nicht zu sehen ist."""
